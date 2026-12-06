@@ -22,6 +22,9 @@ jobs:
         run: |
           sed -i '/plugins {/a\    id("com.google.gms.google-services") version "4.4.2" apply false' android/settings.gradle.kts
           sed -i '/id("dev.flutter.flutter-gradle-plugin")/a\    id("com.google.gms.google-services")' android/app/build.gradle.kts
+      - name: Configure reliable Maven mirrors
+        run: |
+          sed -i '/repositories {/a\        maven("https://maven-central.storage-download.googleapis.com/maven2")' android/settings.gradle.kts
       - name: Enable core library desugaring
         run: |
           sed -i '/compileOptions {/a\        isCoreLibraryDesugaringEnabled = true' android/app/build.gradle.kts
@@ -40,7 +43,13 @@ jobs:
         run: |
           sed -i 's/android:label="[^"]*"/android:label="FAIRY TAIL"/' android/app/src/main/AndroidManifest.xml
       - name: Build release APK
-        run: flutter build apk --release
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --release && exit 0
+            echo "Build attempt $attempt failed; waiting before retry..."
+            sleep 45
+          done
+          exit 1
       - name: Save APK
         uses: actions/upload-artifact@v4
         with:
