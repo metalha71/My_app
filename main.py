@@ -1,0 +1,444 @@
+import os, sqlite3, secrets, hashlib, hmac, time, re
+from pathlib import Path
+from typing import Optional
+from fastapi import FastAPI, HTTPException, Header, UploadFile, File, Form
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+import uvicorn
+
+ROOT = Path(__file__).parent
+STATIC = ROOT / "static"
+DOWNLOADS = ROOT / "downloads"
+DATA = Path(os.environ.get("DATA_DIR", str(ROOT / "data")))
+DB = DATA / "firey_tail.db"
+DOWNLOADS.mkdir(parents=True, exist_ok=True)
+DATA.mkdir(parents=True, exist_ok=True)
+STATIC.mkdir(parents=True, exist_ok=True)
+APP_NAME = "FAIRY TAIL"
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+SESSION_SECONDS = 60 * 60 * 24 * 14
+MAX_APK_BYTES = 150 * 1024 * 1024
+
+app = FastAPI(title="FAIRY TAIL API", version="2.1.0")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
+                   allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["*"])
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+def db():
+    con = sqlite3.connect(DB)
+    con.row_factory = sqlite3.Row
+    return con
+
+def init_db():
+    with db() as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS users(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            identifier TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            banned INTEGER NOT NULL DEFAULT 0
+        )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS sessions(
+            token_hash TEXT PRIMARY KEY, user_id INTEGER, is_admin INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL
+        )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS settings(
+            key TEXT PRIMARY KEY, value TEXT NOT NULL
+        )""")
+
+        con.execute("""CREATE TABLE IF NOT EXISTS profiles(
+            user_id INTEGER PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '',
+            bio TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT '',
+            cover_url TEXT NOT NULL DEFAULT ''
+        )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS messages(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, sender_id INTEGER NOT NULL,
+            receiver_id INTEGER, room TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
+            media_url TEXT NOT NULL DEFAULT '', media_type TEXT NOT NULL DEFAULT 'text',
+            created_at INTEGER NOT NULL
+        )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS posts(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+            body TEXT NOT NULL, media_url TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+        )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS stories(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+            media_url TEXT NOT NULL DEFAULT '', caption TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+        )""")
+        defaults = {"app_name": APP_NAME, "version": "1.0.0",
+                    "release_notes": "প্রথম সংস্করণ", "download_filename": ""}
+        for k,v in defaults.items():
+            con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)",(k,v))
+        # Migrate the legacy name while preserving any custom app name.
+        con.execute(
+            "UPDATE settings SET value=? WHERE key='app_name' AND value='Firey Tail'",
+            (APP_NAME,)
+        )
+init_db()
+
+def setting(key, default=""):
+    with db() as con:
+        row=con.execute("SELECT value FROM settings WHERE key=?",(key,)).fetchone()
+        return row["value"] if row else default
+
+def set_setting(key, value):
+    with db() as con:
+        con.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(key,str(value)))
+
+def pw_hash(password: str) -> str:
+    salt=secrets.token_bytes(16)
+    digest=hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
+    return salt.hex()+":"+digest.hex()
+
+def pw_verify(password, stored):
+    try:
+        salt_hex, digest_hex=stored.split(":",1)
+        actual=hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt_hex), n=2**14, r=8, p=1)
+        return hmac.compare_digest(actual.hex(), digest_hex)
+    except Exception:
+        return False
+
+def create_session(user_id=None, is_admin=False):
+    token=secrets.token_urlsafe(36)
+    token_hash=hashlib.sha256(token.encode()).hexdigest()
+    with db() as con:
+        con.execute("INSERT INTO sessions(token_hash,user_id,is_admin,expires_at) VALUES(?,?,?,?)",
+                    (token_hash,user_id,1 if is_admin else 0,int(time.time())+SESSION_SECONDS))
+    return token
+
+def session_from_header(authorization: Optional[str], admin=False):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401,"আবার লগইন করো।")
+    token=authorization[7:].strip()
+    token_hash=hashlib.sha256(token.encode()).hexdigest()
+    with db() as con:
+        row=con.execute("SELECT * FROM sessions WHERE token_hash=? AND expires_at>?",(token_hash,int(time.time()))).fetchone()
+    if not row or (admin and not row["is_admin"]):
+        raise HTTPException(401,"সেশন সঠিক নয় বা মেয়াদ শেষ।")
+    if row["user_id"]:
+        with db() as con:
+            u=con.execute("SELECT banned FROM users WHERE id=?",(row["user_id"],)).fetchone()
+        if not u or u["banned"]:
+            raise HTTPException(403,"এই অ্যাকাউন্টটি বন্ধ করা হয়েছে।")
+    return row
+
+class AuthBody(BaseModel):
+    identifier: str
+    password: str
+
+class AdminLogin(BaseModel):
+    password: str
+
+class UserUpdate(BaseModel):
+    banned: bool
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return (STATIC/"index.html").read_text(encoding="utf-8")
+
+@app.get("/admin", response_class=HTMLResponse)
+def admin_page():
+    return (STATIC/"admin.html").read_text(encoding="utf-8")
+
+@app.get("/api/health")
+def health():
+    with db() as con:
+        con.execute("SELECT 1").fetchone()
+    return {"status":"ok","app":APP_NAME,"stage":"auth-api-v2.1"}
+
+@app.get("/api/app-info")
+def app_info():
+    filename=setting("download_filename")
+    apk=DOWNLOADS/filename if filename else None
+    available=bool(apk and apk.is_file())
+    return {"name":setting("app_name",APP_NAME),"version":setting("version","1.0.0"),
+            "platform":"Android","download_available":available,
+            "download_path":"/download" if available else None,
+            "message":setting("release_notes","")}
+
+@app.get("/download")
+def download_apk():
+    filename=setting("download_filename")
+    apk=DOWNLOADS/filename if filename else None
+    if not apk or not apk.is_file():
+        raise HTTPException(404,"এখনো APK প্রকাশ করা হয়নি।")
+    return FileResponse(apk,media_type="application/vnd.android.package-archive",
+                        filename=f"FAIRY-TAIL-{setting('version','1.0.0')}.apk")
+
+@app.post("/api/register")
+def register(body: AuthBody):
+    ident=body.identifier.strip()
+    if len(ident)<3 or len(ident)>120 or not re.fullmatch(r"[A-Za-z0-9_.@+-]+",ident):
+        raise HTTPException(400,"Username অথবা Email Address সঠিকভাবে দাও।")
+    if len(body.password)<8 or len(body.password)>256:
+        raise HTTPException(400,"পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।")
+    try:
+        with db() as con:
+            cur=con.execute("INSERT INTO users(identifier,password_hash,created_at) VALUES(?,?,?)",
+                            (ident,pw_hash(body.password),int(time.time())))
+            uid=cur.lastrowid
+    except sqlite3.IntegrityError:
+        raise HTTPException(409,"এই Username/Email দিয়ে আগে অ্যাকাউন্ট খোলা হয়েছে।")
+    token=create_session(uid)
+    return {"status":"ok","approved":True,"identifier":ident,"access_token":token,"token_type":"bearer"}
+
+@app.post("/api/login")
+def login(body: AuthBody):
+    ident=body.identifier.strip()
+    with db() as con:
+        user=con.execute("SELECT * FROM users WHERE identifier=? COLLATE NOCASE",(ident,)).fetchone()
+    if not user or not pw_verify(body.password,user["password_hash"]):
+        raise HTTPException(401,"Username/Email অথবা Password ভুল।")
+    if user["banned"]:
+        raise HTTPException(403,"এই অ্যাকাউন্টটি বন্ধ করা হয়েছে।")
+    token=create_session(user["id"])
+    return {"status":"ok","approved":True,"identifier":user["identifier"],"access_token":token,"token_type":"bearer"}
+
+@app.post("/api/logout")
+def logout(authorization: Optional[str]=Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        return {"status":"ok"}
+    token_hash=hashlib.sha256(authorization[7:].strip().encode()).hexdigest()
+    with db() as con: con.execute("DELETE FROM sessions WHERE token_hash=?",(token_hash,))
+    return {"status":"ok"}
+
+@app.get("/api/me")
+def me(authorization: Optional[str]=Header(default=None)):
+    row=session_from_header(authorization)
+    with db() as con: user=con.execute("SELECT id,identifier,created_at FROM users WHERE id=?",(row["user_id"],)).fetchone()
+    return {"status":"ok","user":dict(user)}
+
+@app.post("/api/admin/login")
+def admin_login(body: AdminLogin):
+    if not ADMIN_PASSWORD:
+        raise HTTPException(503,"Hosting Environment Variables-এ ADMIN_PASSWORD সেট করা হয়নি।")
+    if not hmac.compare_digest(body.password,ADMIN_PASSWORD):
+        raise HTTPException(401,"Admin Password ভুল।")
+    return {"status":"ok","access_token":create_session(is_admin=True),"token_type":"bearer"}
+
+@app.get("/api/admin/summary")
+def admin_summary(authorization: Optional[str]=Header(default=None)):
+    session_from_header(authorization,admin=True)
+    with db() as con:
+        total=con.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
+        banned=con.execute("SELECT COUNT(*) n FROM users WHERE banned=1").fetchone()["n"]
+    return {"total_users":total,"banned_users":banned,"app_name":setting("app_name",APP_NAME),
+            "version":setting("version","1.0.0"),"release_notes":setting("release_notes","")}
+
+@app.get("/api/admin/users")
+def admin_users(authorization: Optional[str]=Header(default=None)):
+    session_from_header(authorization,admin=True)
+    with db() as con:
+        rows=con.execute("SELECT id,identifier,created_at,banned FROM users ORDER BY id DESC LIMIT 500").fetchall()
+    return {"users":[dict(r) for r in rows]}
+
+@app.patch("/api/admin/users/{user_id}")
+def admin_update_user(user_id:int, body:UserUpdate, authorization: Optional[str]=Header(default=None)):
+    session_from_header(authorization,admin=True)
+    with db() as con:
+        cur=con.execute("UPDATE users SET banned=? WHERE id=?",(1 if body.banned else 0,user_id))
+        if cur.rowcount==0: raise HTTPException(404,"ইউজার পাওয়া যায়নি।")
+        if body.banned: con.execute("DELETE FROM sessions WHERE user_id=?",(user_id,))
+    return {"status":"ok"}
+
+@app.post("/api/admin/settings")
+def admin_settings(app_name:str=Form("FAIRY TAIL"), version:str=Form("1.0.0"),
+                   release_notes:str=Form(""), apk:Optional[UploadFile]=File(default=None),
+                   authorization: Optional[str]=Header(default=None)):
+    session_from_header(authorization,admin=True)
+    if app_name.strip().upper()!="FAIRY TAIL":
+        raise HTTPException(400,"অ্যাপের নাম FAIRY TAIL রাখা হয়েছে।")
+    if not re.fullmatch(r"\d+\.\d+\.\d+",version.strip()):
+        raise HTTPException(400,"Version format 1.0.0-এর মতো হতে হবে।")
+    set_setting("app_name",APP_NAME)
+    set_setting("version",version.strip())
+    set_setting("release_notes",release_notes[:2000])
+    if apk and apk.filename:
+        if not apk.filename.lower().endswith(".apk"):
+            raise HTTPException(400,"শুধু APK ফাইল আপলোড করা যাবে।")
+        content=await_read(apk)
+        if len(content)>MAX_APK_BYTES: raise HTTPException(413,"APK 150 MB-এর বেশি হতে পারবে না।")
+        filename="fairy-tail-release.apk"
+        (DOWNLOADS/filename).write_bytes(content)
+        set_setting("download_filename",filename)
+    return {"status":"ok","version":version}
+
+def await_read(upload):
+    # UploadFile.file is a SpooledTemporaryFile; bounded read prevents unbounded memory use.
+    return upload.file.read(MAX_APK_BYTES+1)
+
+
+class ChatMessage(BaseModel):
+    body: str = ""
+    receiver_id: Optional[int] = None
+    media_url: str = ""
+    media_type: str = "text"
+
+class ProfileUpdate(BaseModel):
+    display_name: Optional[str] = None
+    bio: Optional[str] = None
+    avatar_url: Optional[str] = None
+    cover_url: Optional[str] = None
+
+class PostCreate(BaseModel):
+    body: str
+    media_url: str = ""
+
+class StoryCreate(BaseModel):
+    media_url: str = ""
+    caption: str = ""
+
+def current_user_id(authorization):
+    row = session_from_header(authorization)
+    if not row["user_id"]:
+        raise HTTPException(401, "ইউজার সেশন প্রয়োজন।")
+    return int(row["user_id"])
+
+def cleanup_expired_content():
+    now = int(time.time())
+    with db() as con:
+        con.execute("DELETE FROM messages WHERE (room='public' AND created_at<?) OR (room='dm' AND created_at<?)",
+                    (now - 86400, now - 30 * 86400))
+        con.execute("DELETE FROM stories WHERE created_at<?", (now - 86400,))
+
+@app.get("/api/users")
+def list_users(authorization: Optional[str]=Header(default=None)):
+    uid = current_user_id(authorization)
+    with db() as con:
+        rows = con.execute("""SELECT u.id,u.identifier,
+            COALESCE(p.display_name,'') display_name, COALESCE(p.avatar_url,'') avatar_url
+            FROM users u LEFT JOIN profiles p ON p.user_id=u.id
+            WHERE u.id!=? AND u.banned=0 ORDER BY u.identifier COLLATE NOCASE LIMIT 200""",(uid,)).fetchall()
+    return {"users":[dict(x) for x in rows]}
+
+@app.get("/api/profile")
+def get_profile(authorization: Optional[str]=Header(default=None)):
+    uid = current_user_id(authorization)
+    with db() as con:
+        row = con.execute("""SELECT u.id,u.identifier,u.created_at,
+            COALESCE(p.display_name,'') display_name, COALESCE(p.bio,'') bio,
+            COALESCE(p.avatar_url,'') avatar_url, COALESCE(p.cover_url,'') cover_url
+            FROM users u LEFT JOIN profiles p ON p.user_id=u.id WHERE u.id=?""",(uid,)).fetchone()
+    return {"profile":dict(row)}
+
+@app.patch("/api/profile")
+def update_profile(body: ProfileUpdate, authorization: Optional[str]=Header(default=None)):
+    uid = current_user_id(authorization)
+    values = body.model_dump(exclude_unset=True)
+    allowed = {"display_name","bio","avatar_url","cover_url"}
+    if not values or set(values)-allowed:
+        raise HTTPException(400,"প্রোফাইলের তথ্য দাও।")
+    with db() as con:
+        con.execute("INSERT OR IGNORE INTO profiles(user_id) VALUES(?)",(uid,))
+        for key,value in values.items():
+            value = (value or "").strip()
+            if len(value)>2000: raise HTTPException(400,"প্রোফাইলের লেখা অনেক বড়।")
+            con.execute(f"UPDATE profiles SET {key}=? WHERE user_id=?",(value,uid))
+    return {"status":"ok"}
+
+@app.get("/api/feed")
+def get_feed(authorization: Optional[str]=Header(default=None)):
+    current_user_id(authorization)
+    with db() as con:
+        rows=con.execute("""SELECT p.id,p.user_id,p.body,p.media_url,p.created_at,u.identifier,
+            COALESCE(pr.display_name,'') display_name,COALESCE(pr.avatar_url,'') avatar_url
+            FROM posts p JOIN users u ON u.id=p.user_id
+            LEFT JOIN profiles pr ON pr.user_id=p.user_id
+            WHERE u.banned=0 ORDER BY p.id DESC LIMIT 100""").fetchall()
+    return {"posts":[dict(x) for x in rows]}
+
+@app.post("/api/feed")
+def create_post(body: PostCreate, authorization: Optional[str]=Header(default=None)):
+    uid=current_user_id(authorization)
+    text=body.body.strip()
+    if not text and not body.media_url: raise HTTPException(400,"পোস্টে লেখা বা মিডিয়া যোগ করো।")
+    if len(text)>5000: raise HTTPException(400,"পোস্ট ৫০০০ অক্ষরের মধ্যে রাখো।")
+    with db() as con:
+        cur=con.execute("INSERT INTO posts(user_id,body,media_url,created_at) VALUES(?,?,?,?)",
+                        (uid,text,body.media_url[:2000],int(time.time())))
+    return {"status":"ok","post_id":cur.lastrowid}
+
+@app.get("/api/stories")
+def get_stories(authorization: Optional[str]=Header(default=None)):
+    current_user_id(authorization)
+    cleanup_expired_content()
+    with db() as con:
+        rows=con.execute("""SELECT s.id,s.user_id,s.media_url,s.caption,s.created_at,u.identifier
+            FROM stories s JOIN users u ON u.id=s.user_id
+            WHERE u.banned=0 ORDER BY s.id DESC LIMIT 100""").fetchall()
+    return {"stories":[dict(x) for x in rows]}
+
+@app.post("/api/stories")
+def create_story(body: StoryCreate, authorization: Optional[str]=Header(default=None)):
+    uid=current_user_id(authorization)
+    if not body.media_url and not body.caption.strip(): raise HTTPException(400,"Story-তে কিছু যোগ করো।")
+    with db() as con:
+        cur=con.execute("INSERT INTO stories(user_id,media_url,caption,created_at) VALUES(?,?,?,?)",
+                        (uid,body.media_url[:2000],body.caption[:1000],int(time.time())))
+    return {"status":"ok","story_id":cur.lastrowid,"expires_in":86400}
+
+@app.get("/api/chat/public")
+def public_messages(authorization: Optional[str]=Header(default=None)):
+    current_user_id(authorization)
+    cleanup_expired_content()
+    with db() as con:
+        rows=con.execute("""SELECT m.id,m.sender_id,m.body,m.media_url,m.media_type,m.created_at,u.identifier,
+            COALESCE(p.display_name,'') display_name
+            FROM messages m JOIN users u ON u.id=m.sender_id
+            LEFT JOIN profiles p ON p.user_id=m.sender_id
+            WHERE m.room='public' ORDER BY m.id DESC LIMIT 100""").fetchall()
+    return {"messages":[dict(x) for x in reversed(rows)]}
+
+@app.post("/api/chat/public")
+def send_public_message(body: ChatMessage, authorization: Optional[str]=Header(default=None)):
+    uid=current_user_id(authorization)
+    text=body.body.strip()
+    if not text and not body.media_url: raise HTTPException(400,"খালি মেসেজ পাঠানো যাবে না।")
+    if len(text)>5000: raise HTTPException(400,"মেসেজ ৫০০০ অক্ষরের মধ্যে রাখো।")
+    with db() as con:
+        cur=con.execute("""INSERT INTO messages(sender_id,room,body,media_url,media_type,created_at)
+            VALUES(?,'public',?,?,?,?,?)""",(uid,text,body.media_url[:2000],body.media_type[:20],int(time.time())))
+    return {"status":"ok","message_id":cur.lastrowid}
+
+@app.get("/api/chat/dm/{peer_id}")
+def dm_messages(peer_id:int, authorization: Optional[str]=Header(default=None)):
+    uid=current_user_id(authorization)
+    if peer_id==uid: raise HTTPException(400,"নিজের সাথে DM করা যাবে না।")
+    with db() as con:
+        peer=con.execute("SELECT id FROM users WHERE id=? AND banned=0",(peer_id,)).fetchone()
+        if not peer: raise HTTPException(404,"ইউজার পাওয়া যায়নি।")
+        rows=con.execute("""SELECT id,sender_id,receiver_id,body,media_url,media_type,created_at
+            FROM messages WHERE room='dm' AND
+            ((sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?))
+            ORDER BY id DESC LIMIT 100""",(uid,peer_id,peer_id,uid)).fetchall()
+    return {"messages":[dict(x) for x in reversed(rows)]}
+
+@app.post("/api/chat/dm/{peer_id}")
+def send_dm(peer_id:int, body:ChatMessage, authorization: Optional[str]=Header(default=None)):
+    uid=current_user_id(authorization)
+    if peer_id==uid: raise HTTPException(400,"নিজের সাথে DM করা যাবে না।")
+    text=body.body.strip()
+    if not text and not body.media_url: raise HTTPException(400,"খালি মেসেজ পাঠানো যাবে না।")
+    if len(text)>5000: raise HTTPException(400,"মেসেজ ৫০০০ অক্ষরের মধ্যে রাখো।")
+    with db() as con:
+        peer=con.execute("SELECT id FROM users WHERE id=? AND banned=0",(peer_id,)).fetchone()
+        if not peer: raise HTTPException(404,"ইউজার পাওয়া যায়নি।")
+        cur=con.execute("""INSERT INTO messages(sender_id,receiver_id,room,body,media_url,media_type,created_at)
+            VALUES(?,?,'dm',?,?,?,?)""",(uid,peer_id,text,body.media_url[:2000],body.media_type[:20],int(time.time())))
+    return {"status":"ok","message_id":cur.lastrowid,"expires_in":30*86400}
+
+
+if __name__ == "__main__":
+    # Bot-Hosting-এর assigned port ব্যবহার করবে।
+    # PORT / SERVER_PORT / APP_PORT না থাকলে screenshot-এ দেখা 26121 fallback।
+    port_value = (
+        os.environ.get("PORT")
+        or os.environ.get("SERVER_PORT")
+        or os.environ.get("APP_PORT")
+        or "26121"
+    )
+    port = int(port_value)
+    print(f"Starting FAIRY TAIL API on 0.0.0.0:{port}", flush=True)
+    uvicorn.run(app, host="0.0.0.0", port=port)
