@@ -8,10 +8,30 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:record/record.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 const String apiBaseUrl = 'https://fairytail.apps.bot-hosting.cloud';
 
-void main() => runApp(const FairyTailApp());
+final FlutterLocalNotificationsPlugin localNotifications = FlutterLocalNotificationsPlugin();
+bool pushInitialized = false;
+
+@pragma('vm:entry-point')
+Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  await Firebase.initializeApp();
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await Firebase.initializeApp();
+    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+  } catch (e) {
+    debugPrint('Firebase initialization error: $e');
+  }
+  runApp(const FairyTailApp());
+}
 
 class FairyTailApp extends StatelessWidget {
   const FairyTailApp({super.key});
@@ -97,6 +117,45 @@ class ApiService {
     throw ApiException(data['detail']?.toString() ?? 'ভয়েস আপলোড হয়নি (\${response.statusCode})।');
   }
 
+}
+
+Future<void> setupPushNotifications() async {
+  if (pushInitialized) return;
+  try {
+    if (Firebase.apps.isEmpty) await Firebase.initializeApp();
+    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+    const initSettings = InitializationSettings(android: androidInit);
+    await localNotifications.initialize(initSettings);
+    const channel = AndroidNotificationChannel(
+      'fairy_tail_messages', 'FAIRY TAIL Notifications',
+      description: 'Chat messages and incoming voice calls', importance: Importance.max);
+    await localNotifications.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+        ?.createNotificationChannel(channel);
+    await FirebaseMessaging.instance.requestPermission(alert: true, badge: true, sound: true);
+    final token = await FirebaseMessaging.instance.getToken();
+    if (token != null && token.isNotEmpty) {
+      await ApiService.send('/api/notifications/register', {'token': token, 'platform': 'android'});
+    }
+    FirebaseMessaging.instance.onTokenRefresh.listen((newToken) async {
+      try { await ApiService.send('/api/notifications/register', {'token': newToken, 'platform': 'android'}); }
+      catch (e) { debugPrint('FCM token refresh registration failed: $e'); }
+    });
+    FirebaseMessaging.onMessage.listen((RemoteMessage message) async {
+      final title = message.notification?.title ?? 'FAIRY TAIL';
+      final body = message.notification?.body ?? 'তোমার নতুন নোটিফিকেশন এসেছে।';
+      await localNotifications.show(
+        message.hashCode, title, body,
+        const NotificationDetails(android: AndroidNotificationDetails(
+          'fairy_tail_messages', 'FAIRY TAIL Notifications',
+          channelDescription: 'Chat messages and incoming voice calls',
+          importance: Importance.max, priority: Priority.high, icon: '@mipmap/ic_launcher')),
+        payload: jsonEncode(message.data),
+      );
+    });
+    pushInitialized = true;
+  } catch (e) {
+    debugPrint('Push notification setup failed: $e');
+  }
 }
 
 class ApiException implements Exception {
@@ -295,6 +354,7 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     loadHome();
+    setupPushNotifications();
   }
 
   Future<void> loadHome() async {
