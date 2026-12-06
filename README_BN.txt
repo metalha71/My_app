@@ -41,7 +41,7 @@ https://ayangloryhub.apps.bot-hosting.cloud
 
 
 নতুন আপডেট:
-- অ্যাপের নাম Firey Tail করা হয়েছে।
+- অ্যাপের নাম FAIRY TAIL করা হয়েছে।
 - আপনার দেওয়া F লোগো launcher icon হিসেবে যোগ করা হয়েছে।
 - Registration সফল হলে সঙ্গে সঙ্গে Home পেজে যাবে।
 - Admin approval/Pending screen বাদ দেওয়া হয়েছে।
@@ -50,5 +50,5 @@ https://ayangloryhub.apps.bot-hosting.cloud
 - এই ZIP হলো Flutter source project; এটি নিজে থেকে APK নয়।
 
 নতুন Website/API Base URL:
-https://fairytail.apps.bot-hosting.cloud
+https://ayangloryhub.apps.bot-hosting.cloud
 অ্যাপের API এখন এই নতুন ঠিকানায় যুক্ত করা হয়েছে।
