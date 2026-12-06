@@ -1,38 +1,35 @@
-
-name: Build FAIRY TAIL APK
+name: Build Firey Tail APK
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [ main ]
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout
+      - name: Get project
         uses: actions/checkout@v4
-
-      - name: Setup Flutter
+      - name: Install Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
-
-      - name: Generate Android project
-        run: |
-          rm -rf android
-          flutter create --platforms=android --org com.fairytail.community .
-
-      - name: Install dependencies
+          cache: true
+      - name: Generate Android project files
+        run: flutter create --platforms=android --org com.fairytail.community .
+      - name: Install packages
         run: flutter pub get
-
-      - name: Build APK
+      - name: Generate launcher icon
+        run: dart run flutter_launcher_icons
+      - name: Set Android app display name
+        run: |
+          sed -i 's/android:label="flutter_app"/android:label="Firey Tail"/' android/app/src/main/AndroidManifest.xml
+      - name: Build release APK
         run: flutter build apk --release
-
-      - name: Upload APK
+      - name: Save APK
         uses: actions/upload-artifact@v4
         with:
-          name: FAIRY-TAIL-APK
+          name: Firey-Tail-APK
           path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
