@@ -5,6 +5,9 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:record/record.dart';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:path_provider/path_provider.dart';
 
 const String apiBaseUrl = 'https://fairytail.apps.bot-hosting.cloud';
 
@@ -73,6 +76,25 @@ class ApiService {
     } catch (_) {}
     if (response.statusCode >= 200 && response.statusCode < 300) return data;
     throw ApiException(data['detail']?.toString() ?? 'সার্ভার উত্তর দেয়নি (${response.statusCode})।');
+  }
+
+  static Future<Map<String, dynamic>> uploadVoice(String filePath) async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString('access_token');
+    final request = http.MultipartRequest('POST', Uri.parse('$apiBaseUrl/api/chat/voice'));
+    if (token != null && token.isNotEmpty) {
+      request.headers['Authorization'] = 'Bearer $token';
+    }
+    request.files.add(await http.MultipartFile.fromPath('file', filePath, filename: 'voice-message.m4a'));
+    final streamed = await request.send().timeout(const Duration(seconds: 45));
+    final response = await http.Response.fromStream(streamed);
+    Map<String, dynamic> data = {};
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) data = decoded;
+    } catch (_) {}
+    if (response.statusCode >= 200 && response.statusCode < 300) return data;
+    throw ApiException(data['detail']?.toString() ?? 'ভয়েস আপলোড হয়নি (\${response.statusCode})।');
   }
 
 }
@@ -562,6 +584,10 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   List<dynamic> messages = [];
   bool sending = false;
   bool loading = true;
+  bool recording = false;
+  bool voiceBusy = false;
+  final AudioRecorder recorder = AudioRecorder();
+  final AudioPlayer audioPlayer = AudioPlayer();
   String currentUserId = '';
   String get endpoint => widget.publicRoom ? '/api/chat/public' : '/api/chat/dm/${widget.peerId}';
   @override
@@ -574,7 +600,61 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
     } catch (_) {}
   }
   @override
-  void dispose() { input.dispose(); super.dispose(); }
+  void dispose() {
+    input.dispose();
+    recorder.dispose();
+    audioPlayer.dispose();
+    super.dispose();
+  }
+
+  Future<void> toggleVoiceRecording() async {
+    if (voiceBusy) return;
+    if (!recording) {
+      try {
+        if (!await recorder.hasPermission()) {
+          if (mounted) showMessage(context, 'ভয়েস মেসেজ পাঠাতে Microphone permission দিতে হবে।');
+          return;
+        }
+        final dir = await getTemporaryDirectory();
+        final path = '\${dir.path}/fairy_voice_\${DateTime.now().millisecondsSinceEpoch}.m4a';
+        await recorder.start(
+          const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 64000, sampleRate: 44100),
+          path: path,
+        );
+        if (mounted) setState(() => recording = true);
+      } catch (e) {
+        if (mounted) showMessage(context, 'রেকর্ডিং শুরু হয়নি: $e');
+      }
+      return;
+    }
+    setState(() { recording = false; voiceBusy = true; });
+    try {
+      final path = await recorder.stop();
+      if (path == null) throw ApiException('রেকর্ডিং পাওয়া যায়নি।');
+      final uploaded = await ApiService.uploadVoice(path);
+      await ApiService.send(endpoint, {
+        'body': '',
+        'media_url': uploaded['media_url']?.toString() ?? '',
+        'media_type': 'voice',
+      });
+      await refresh();
+      if (mounted) showMessage(context, 'ভয়েস মেসেজ পাঠানো হয়েছে।');
+    } catch (e) {
+      if (mounted) showMessage(context, e.toString());
+    } finally {
+      if (mounted) setState(() => voiceBusy = false);
+    }
+  }
+
+  Future<void> playVoice(String mediaUrl) async {
+    try {
+      final url = mediaUrl.startsWith('http') ? mediaUrl : '$apiBaseUrl$mediaUrl';
+      await audioPlayer.stop();
+      await audioPlayer.play(UrlSource(url));
+    } catch (e) {
+      if (mounted) showMessage(context, 'ভয়েস মেসেজ চালানো যায়নি: $e');
+    }
+  }
   Future<void> refresh() async {
     try {
       final result = await ApiService.get(endpoint);
@@ -637,7 +717,18 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
                     if (widget.publicRoom && !mine) Text(m['display_name']?.toString().isNotEmpty == true
                       ? m['display_name'].toString() : (m['identifier']?.toString() ?? 'Member'),
                       style: const TextStyle(fontSize: 10, color: Color(0xFFD5C5FF), fontWeight: FontWeight.bold)),
-                    Text(body, style: const TextStyle(color: Colors.white, height: 1.35)),
+                    if (m['media_type']?.toString() == 'voice' &&
+                        (m['media_url']?.toString() ?? '').isNotEmpty)
+                      Row(mainAxisSize: MainAxisSize.min, children: [
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => playVoice(m['media_url'].toString()),
+                          icon: const Icon(Icons.play_circle_fill_rounded, color: Color(0xFFD6C7FF), size: 30),
+                        ),
+                        const Text('Voice message', style: TextStyle(color: Colors.white, height: 1.35)),
+                      ])
+                    else
+                      Text(body, style: const TextStyle(color: Colors.white, height: 1.35)),
                   ]),
                 ),
               );
@@ -649,8 +740,14 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
               decoration: BoxDecoration(color: const Color(0xCC25213B),
                 border: Border.all(color: Colors.white.withOpacity(.15)), borderRadius: BorderRadius.circular(25)),
               child: Row(children: [
-                IconButton(onPressed: () => showMessage(context, 'Media upload API পরের ধাপে যুক্ত করতে হবে।'),
-                  icon: const Icon(Icons.add_circle_outline_rounded, color: Color(0xFFC7B5FF))),
+                IconButton(
+                  onPressed: voiceBusy ? null : toggleVoiceRecording,
+                  icon: voiceBusy
+                    ? const SizedBox(width: 19, height: 19, child: CircularProgressIndicator(strokeWidth: 2))
+                    : Icon(recording ? Icons.stop_circle_rounded : Icons.mic_rounded,
+                        color: recording ? Colors.redAccent : const Color(0xFFC7B5FF)),
+                  tooltip: recording ? 'রেকর্ডিং বন্ধ করে পাঠাও' : 'ভয়েস মেসেজ রেকর্ড করো',
+                ),
                 Expanded(child: TextField(controller: input, minLines: 1, maxLines: 4,
                   decoration: const InputDecoration(hintText: 'Message...', border: InputBorder.none),
                   onSubmitted: (_) => send())),
