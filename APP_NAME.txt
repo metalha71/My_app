@@ -1,0 +1,5 @@
+Firey Tail
+
+App display name: Firey Tail
+Launcher icon: assets/app_icon.png
+Android application ID retained from the existing workflow: com.fairytail.community
