@@ -562,9 +562,17 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   List<dynamic> messages = [];
   bool sending = false;
   bool loading = true;
+  String currentUserId = '';
   String get endpoint => widget.publicRoom ? '/api/chat/public' : '/api/chat/dm/\${widget.peerId}';
   @override
-  void initState() { super.initState(); refresh(); }
+  void initState() { super.initState(); refresh(); loadCurrentUser(); }
+  Future<void> loadCurrentUser() async {
+    try {
+      final result = await ApiService.get('/api/me');
+      final user = result['user'] as Map<String, dynamic>?;
+      if (mounted && user != null) setState(() => currentUserId = user['id'].toString());
+    } catch (_) {}
+  }
   @override
   void dispose() { input.dispose(); super.dispose(); }
   Future<void> refresh() async {
@@ -611,7 +619,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
           ListView.builder(reverse: false, padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
             itemCount: messages.length, itemBuilder: (context, index) {
               final m = messages[index] as Map<String, dynamic>;
-              final mine = m['sender_id']?.toString() == _myId;
+              final mine = m['sender_id']?.toString() == currentUserId;
               final body = m['body']?.toString() ?? '';
               return Align(alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
                 child: Container(constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * .78),
@@ -656,7 +664,6 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
       ])),
     ]),
   );
-  String get _myId => '';
 }
 
 class NotificationsTab extends StatelessWidget {
