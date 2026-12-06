@@ -11,20 +11,24 @@ import uvicorn
 ROOT = Path(__file__).parent
 STATIC = ROOT / "static"
 DOWNLOADS = ROOT / "downloads"
+MEDIA = ROOT / "media"
 DATA = Path(os.environ.get("DATA_DIR", str(ROOT / "data")))
 DB = DATA / "firey_tail.db"
 DOWNLOADS.mkdir(parents=True, exist_ok=True)
+MEDIA.mkdir(parents=True, exist_ok=True)
 DATA.mkdir(parents=True, exist_ok=True)
 STATIC.mkdir(parents=True, exist_ok=True)
 APP_NAME = "FAIRY TAIL"
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 SESSION_SECONDS = 60 * 60 * 24 * 14
 MAX_APK_BYTES = 150 * 1024 * 1024
+MAX_VOICE_BYTES = 15 * 1024 * 1024
 
 app = FastAPI(title="FAIRY TAIL API", version="2.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False,
                    allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["*"])
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+app.mount("/media", StaticFiles(directory=MEDIA), name="media")
 
 def db():
     con = sqlite3.connect(DB)
@@ -66,6 +70,16 @@ def init_db():
         con.execute("""CREATE TABLE IF NOT EXISTS stories(
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
             media_url TEXT NOT NULL DEFAULT '', caption TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+        )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS calls(
+            id TEXT PRIMARY KEY, caller_id INTEGER NOT NULL, callee_id INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'ringing', created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS call_events(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, call_id TEXT NOT NULL,
+            sender_id INTEGER NOT NULL, event_type TEXT NOT NULL,
+            payload TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL
         )""")
         defaults = {"app_name": APP_NAME, "version": "1.0.0",
                     "release_notes": "প্রথম সংস্করণ", "download_filename": ""}
@@ -276,6 +290,13 @@ class ChatMessage(BaseModel):
     media_url: str = ""
     media_type: str = "text"
 
+class CallEventBody(BaseModel):
+    event_type: str
+    payload: dict = {}
+
+class CallStatusBody(BaseModel):
+    status: str
+
 class ProfileUpdate(BaseModel):
     display_name: Optional[str] = None
     bio: Optional[str] = None
@@ -428,6 +449,134 @@ def send_dm(peer_id:int, body:ChatMessage, authorization: Optional[str]=Header(d
         cur=con.execute("""INSERT INTO messages(sender_id,receiver_id,room,body,media_url,media_type,created_at)
             VALUES(?,?,'dm',?,?,?,?)""",(uid,peer_id,text,body.media_url[:2000],body.media_type[:20],int(time.time())))
     return {"status":"ok","message_id":cur.lastrowid,"expires_in":30*86400}
+
+
+# Voice messages: upload audio and use the returned media_url in the existing chat API.
+VOICE_MIME_EXT = {
+    "audio/mp4": ".m4a", "audio/aac": ".aac", "audio/mpeg": ".mp3",
+    "audio/ogg": ".ogg", "audio/opus": ".opus", "audio/webm": ".webm",
+    "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/3gpp": ".3gp"
+}
+
+@app.post("/api/chat/voice")
+async def upload_voice_message(file: UploadFile = File(...),
+                               authorization: Optional[str] = Header(default=None)):
+    current_user_id(authorization)
+    mime = (file.content_type or "").split(";")[0].strip().lower()
+    ext = VOICE_MIME_EXT.get(mime)
+    if not ext:
+        raise HTTPException(415, "সমর্থিত অডিও ফরম্যাটে ভয়েস মেসেজ পাঠাও।")
+    data = await file.read(MAX_VOICE_BYTES + 1)
+    if not data:
+        raise HTTPException(400, "অডিও ফাইল খালি।")
+    if len(data) > MAX_VOICE_BYTES:
+        raise HTTPException(413, "ভয়েস মেসেজ সর্বোচ্চ ১৫ MB হতে পারবে।")
+    filename = secrets.token_urlsafe(24) + ext
+    (MEDIA / filename).write_bytes(data)
+    return {"status": "ok", "media_url": f"/media/{filename}",
+            "media_type": "voice", "size": len(data)}
+
+# Call signaling API. The mobile app must exchange WebRTC offer/answer/ICE
+# through these endpoints; this API alone does not implement the audio engine.
+@app.post("/api/calls/{peer_id}")
+def start_voice_call(peer_id: int, authorization: Optional[str] = Header(default=None)):
+    uid = current_user_id(authorization)
+    if peer_id == uid:
+        raise HTTPException(400, "নিজেকে কল করা যাবে না।")
+    now = int(time.time())
+    with db() as con:
+        peer = con.execute("SELECT id FROM users WHERE id=? AND banned=0", (peer_id,)).fetchone()
+        if not peer:
+            raise HTTPException(404, "ইউজার পাওয়া যায়নি।")
+        con.execute("UPDATE calls SET status='missed',updated_at=? WHERE status='ringing' AND created_at<?",
+                    (now, now - 90))
+        active = con.execute("""SELECT id FROM calls WHERE status IN ('ringing','accepted')
+            AND ((caller_id=? AND callee_id=?) OR (caller_id=? AND callee_id=?)) LIMIT 1""",
+            (uid, peer_id, peer_id, uid)).fetchone()
+        if active:
+            raise HTTPException(409, "এই ব্যবহারকারীর সঙ্গে একটি কল ইতিমধ্যে চলছে।")
+        call_id = secrets.token_urlsafe(18)
+        con.execute("""INSERT INTO calls(id,caller_id,callee_id,status,created_at,updated_at)
+            VALUES(?,?,?,'ringing',?,?)""", (call_id, uid, peer_id, now, now))
+    return {"status": "ok", "call_id": call_id, "call_status": "ringing"}
+
+@app.get("/api/calls/incoming")
+def incoming_voice_calls(authorization: Optional[str] = Header(default=None)):
+    uid = current_user_id(authorization)
+    now = int(time.time())
+    with db() as con:
+        con.execute("UPDATE calls SET status='missed',updated_at=? WHERE status='ringing' AND created_at<?",
+                    (now, now - 90))
+        rows = con.execute("""SELECT c.id call_id,c.caller_id,c.created_at,u.identifier,
+            COALESCE(p.display_name,'') display_name,COALESCE(p.avatar_url,'') avatar_url
+            FROM calls c JOIN users u ON u.id=c.caller_id
+            LEFT JOIN profiles p ON p.user_id=u.id
+            WHERE c.callee_id=? AND c.status='ringing' ORDER BY c.created_at DESC LIMIT 20""",
+            (uid,)).fetchall()
+    return {"calls": [dict(r) for r in rows]}
+
+@app.get("/api/calls/{call_id}/events")
+def get_call_events(call_id: str, after_id: int = 0,
+                    authorization: Optional[str] = Header(default=None)):
+    uid = current_user_id(authorization)
+    with db() as con:
+        call = con.execute("SELECT * FROM calls WHERE id=?", (call_id,)).fetchone()
+        if not call or uid not in (call["caller_id"], call["callee_id"]):
+            raise HTTPException(404, "কল পাওয়া যায়নি।")
+        rows = con.execute("""SELECT id,sender_id,event_type,payload,created_at
+            FROM call_events WHERE call_id=? AND sender_id!=? AND id>?
+            ORDER BY id ASC LIMIT 100""", (call_id, uid, max(0, after_id))).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["payload"] = __import__("json").loads(item["payload"])
+        except Exception:
+            item["payload"] = {}
+        result.append(item)
+    return {"events": result, "call_status": call["status"]}
+
+@app.post("/api/calls/{call_id}/events")
+def send_call_event(call_id: str, body: CallEventBody,
+                    authorization: Optional[str] = Header(default=None)):
+    uid = current_user_id(authorization)
+    if body.event_type not in ("offer", "answer", "ice", "renegotiate"):
+        raise HTTPException(400, "কল ইভেন্ট সঠিক নয়।")
+    import json
+    payload = json.dumps(body.payload, separators=(",", ":"))
+    if len(payload) > 20000:
+        raise HTTPException(413, "কল ডেটা অনেক বড়।")
+    with db() as con:
+        call = con.execute("SELECT * FROM calls WHERE id=?", (call_id,)).fetchone()
+        if not call or uid not in (call["caller_id"], call["callee_id"]):
+            raise HTTPException(404, "কল পাওয়া যায়নি।")
+        if call["status"] not in ("ringing", "accepted"):
+            raise HTTPException(409, "কলটি আর সক্রিয় নেই।")
+        cur = con.execute("""INSERT INTO call_events(call_id,sender_id,event_type,payload,created_at)
+            VALUES(?,?,?,?,?)""", (call_id, uid, body.event_type, payload, int(time.time())))
+        con.execute("UPDATE calls SET updated_at=? WHERE id=?", (int(time.time()), call_id))
+    return {"status": "ok", "event_id": cur.lastrowid}
+
+@app.patch("/api/calls/{call_id}")
+def update_call_status(call_id: str, body: CallStatusBody,
+                       authorization: Optional[str] = Header(default=None)):
+    uid = current_user_id(authorization)
+    if body.status not in ("accepted", "rejected", "ended"):
+        raise HTTPException(400, "কলের অবস্থা সঠিক নয়।")
+    now = int(time.time())
+    with db() as con:
+        call = con.execute("SELECT * FROM calls WHERE id=?", (call_id,)).fetchone()
+        if not call or uid not in (call["caller_id"], call["callee_id"]):
+            raise HTTPException(404, "কল পাওয়া যায়নি।")
+        if body.status == "accepted" and (uid != call["callee_id"] or call["status"] != "ringing"):
+            raise HTTPException(409, "এই কল গ্রহণ করা যাচ্ছে না।")
+        if body.status == "rejected" and (uid != call["callee_id"] or call["status"] != "ringing"):
+            raise HTTPException(409, "এই কল প্রত্যাখ্যান করা যাচ্ছে না।")
+        if body.status == "ended" and call["status"] not in ("ringing", "accepted"):
+            raise HTTPException(409, "কলটি ইতিমধ্যে শেষ হয়েছে।")
+        con.execute("UPDATE calls SET status=?,updated_at=? WHERE id=?",
+                    (body.status, now, call_id))
+    return {"status": "ok", "call_status": body.status}
 
 
 if __name__ == "__main__":
