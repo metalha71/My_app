@@ -82,6 +82,19 @@ class ApiService {
         : 'সার্ভার উত্তর দেয়নি (${response.statusCode})।'),
     );
   }
+  static Future<Map<String, dynamic>> delete(String path, Map<String, dynamic> body) async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString('access_token');
+    final headers = <String, String>{'Content-Type': 'application/json'};
+    if (token != null && token.isNotEmpty) headers['Authorization'] = 'Bearer $token';
+    final response = await http.delete(Uri.parse('$apiBaseUrl$path'), headers: headers, body: jsonEncode(body))
+        .timeout(const Duration(seconds: 15));
+    Map<String, dynamic> data = {};
+    try { final decoded = jsonDecode(response.body); if (decoded is Map<String, dynamic>) data = decoded; } catch (_) {}
+    if (response.statusCode >= 200 && response.statusCode < 300) return data;
+    throw ApiException(data['detail']?.toString() ?? 'সার্ভার উত্তর দেয়নি (${response.statusCode})।');
+  }
+
   static Future<Map<String, dynamic>> get(String path) async {
     final prefs = await SharedPreferences.getInstance();
     final token = prefs.getString('access_token');
@@ -373,6 +386,12 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> logout() async {
+    try {
+      final fcm = await FirebaseMessaging.instance.getToken();
+      if (fcm != null && fcm.isNotEmpty) {
+        await ApiService.delete('/api/notifications/unregister', {'token': fcm, 'platform': 'android'});
+      }
+    } catch (_) {}
     try { await ApiService.send('/api/logout', {}); } catch (_) {}
     final prefs = await SharedPreferences.getInstance();
     await prefs.clear();
