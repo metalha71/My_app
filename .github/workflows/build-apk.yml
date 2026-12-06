@@ -24,7 +24,7 @@ jobs:
         run: dart run flutter_launcher_icons
       - name: Set Android app display name
         run: |
-          sed -i 's/android:label="flutter_app"/android:label="FAIRY TAIL"/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:label="[^"]*"/android:label="FAIRY TAIL"/' android/app/src/main/AndroidManifest.xml
       - name: Build release APK
         run: flutter build apk --release
       - name: Save APK
