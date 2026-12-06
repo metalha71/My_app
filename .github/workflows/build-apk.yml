@@ -20,6 +20,11 @@ jobs:
         with:
           channel: stable
 
+      - name: Generate Android project
+        run: |
+          rm -rf android
+          flutter create --platforms=android --org com.fairytail.community .
+
       - name: Install dependencies
         run: flutter pub get
 
