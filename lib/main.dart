@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-const String apiBaseUrl = 'https://ayangloryhub.apps.bot-hosting.cloud';
+const String apiBaseUrl = 'https://fairytail.apps.bot-hosting.cloud';
 
 void main() => runApp(const FairyTailApp());
 
