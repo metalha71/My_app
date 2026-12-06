@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -34,10 +35,14 @@ class FairyTailApp extends StatelessWidget {
 
 class ApiService {
   static Future<Map<String, dynamic>> send(String path, Map<String, dynamic> body) async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString('access_token');
+    final headers = <String, String>{'Content-Type': 'application/json'};
+    if (token != null && token.isNotEmpty) headers['Authorization'] = 'Bearer $token';
     final response = await http
         .post(
           Uri.parse('$apiBaseUrl$path'),
-          headers: {'Content-Type': 'application/json'},
+          headers: headers,
           body: jsonEncode(body),
         )
         .timeout(const Duration(seconds: 15));
@@ -54,6 +59,22 @@ class ApiService {
         : 'সার্ভার উত্তর দেয়নি (${response.statusCode})।'),
     );
   }
+  static Future<Map<String, dynamic>> get(String path) async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString('access_token');
+    final headers = <String, String>{};
+    if (token != null && token.isNotEmpty) headers['Authorization'] = 'Bearer $token';
+    final response = await http.get(Uri.parse('$apiBaseUrl$path'), headers: headers)
+        .timeout(const Duration(seconds: 15));
+    Map<String, dynamic> data = {};
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) data = decoded;
+    } catch (_) {}
+    if (response.statusCode >= 200 && response.statusCode < 300) return data;
+    throw ApiException(data['detail']?.toString() ?? 'সার্ভার উত্তর দেয়নি (${response.statusCode})।');
+  }
+
 }
 
 class ApiException implements Exception {
@@ -235,52 +256,422 @@ class _AuthPageState extends State<AuthPage> {
   }
 }
 
-class HomePage extends StatelessWidget {
+class HomePage extends StatefulWidget {
   final String identifier;
   const HomePage({super.key, required this.identifier});
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: Stack(children: [
-      const GlowBackground(),
-      SafeArea(child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            const AppMark(size: 48),
-            const SizedBox(width: 12),
-            const Expanded(child: Text('FAIRY TAIL', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: 2))),
-            IconButton(onPressed: () async {
-              final prefs = await SharedPreferences.getInstance();
-              await prefs.clear();
-              if (context.mounted) Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const AuthPage()), (_) => false);
-            }, icon: const Icon(Icons.logout_rounded)),
-          ]),
-          const SizedBox(height: 28),
-          Text('Welcome, $identifier', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          const Text('তোমার কমিউনিটি স্পেস প্রস্তুত হচ্ছে।', style: TextStyle(color: Color(0xFFB8B3D0))),
-          const SizedBox(height: 24),
-          GlassPanel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
-            Icon(Icons.forum_outlined, size: 32, color: Color(0xFFC5B3FF)),
-            SizedBox(height: 12),
-            Text('Chats', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
-            SizedBox(height: 6),
-            Text('Public Chat ও Personal Chat পরের ধাপে সার্ভারের সাথে যুক্ত হবে।',
-              style: TextStyle(color: Color(0xFFB8B3D0), height: 1.5)),
-          ])),
-          const SizedBox(height: 14),
-          GlassPanel(child: Row(children: const [
-            Icon(Icons.notifications_none_rounded, color: Color(0xFFC5B3FF), size: 28),
-            SizedBox(width: 12),
-            Expanded(child: Text('Notifications', style: TextStyle(fontWeight: FontWeight.bold))),
-            Text('Coming soon', style: TextStyle(color: Colors.white38, fontSize: 12)),
-          ])),
-          const Spacer(),
-          const Center(child: Text('FAIRY TAIL • USER APP v1.0', style: TextStyle(color: Colors.white30, fontSize: 10, letterSpacing: 1.2))),
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  int tab = 0;
+  Map<String, dynamic>? profile;
+  List<dynamic> feed = [];
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    loadHome();
+  }
+
+  Future<void> loadHome() async {
+    try {
+      final results = await Future.wait([
+        ApiService.get('/api/profile'),
+        ApiService.get('/api/feed'),
+      ]);
+      if (!mounted) return;
+      profile = results[0]['profile'] as Map<String, dynamic>?;
+      feed = (results[1]['posts'] as List?) ?? [];
+    } catch (_) {
+      // The home UI remains available while the backend is being deployed.
+    }
+    if (mounted) setState(() => loading = false);
+  }
+
+  Future<void> logout() async {
+    try { await ApiService.send('/api/logout', {}); } catch (_) {}
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.clear();
+    if (!mounted) return;
+    Navigator.pushAndRemoveUntil(context,
+      MaterialPageRoute(builder: (_) => const AuthPage()), (_) => false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = [
+      _homeTab(),
+      const ChatsTab(),
+      const NotificationsTab(),
+      _profileTab(),
+    ];
+    return Scaffold(
+      extendBody: true,
+      body: Stack(children: [
+        const GlowBackground(),
+        SafeArea(child: IndexedStack(index: tab, children: pages)),
+      ]),
+      bottomNavigationBar: SafeArea(
+        minimum: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(26),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 7),
+              decoration: BoxDecoration(
+                color: const Color(0xCC17172D),
+                borderRadius: BorderRadius.circular(26),
+                border: Border.all(color: Colors.white.withOpacity(.17)),
+                boxShadow: [BoxShadow(color: const Color(0xFF8265E8).withOpacity(.22), blurRadius: 25)],
+              ),
+              child: Row(children: [
+                _navItem(0, Icons.home_rounded, 'Home'),
+                _navItem(1, Icons.forum_rounded, 'Chats'),
+                _navItem(2, Icons.notifications_rounded, 'Alerts'),
+                _navItem(3, Icons.person_rounded, 'Profile'),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _navItem(int index, IconData icon, String label) {
+    final selected = tab == index;
+    return Expanded(child: InkWell(
+      borderRadius: BorderRadius.circular(18),
+      onTap: () => setState(() => tab = index),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        padding: const EdgeInsets.symmetric(vertical: 9),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFF8064D7).withOpacity(.28) : Colors.transparent,
+          borderRadius: BorderRadius.circular(18),
+          border: selected ? Border.all(color: Colors.white.withOpacity(.12)) : null,
+        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, color: selected ? const Color(0xFFE1D6FF) : Colors.white60, size: 22),
+          const SizedBox(height: 3),
+          Text(label, style: TextStyle(fontSize: 10, fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? Colors.white : Colors.white60)),
         ]),
-      )),
+      ),
+    ));
+  }
+
+  Widget _homeTab() => RefreshIndicator(
+    onRefresh: loadHome,
+    color: const Color(0xFFBDAAFF),
+    child: ListView(padding: const EdgeInsets.fromLTRB(18, 12, 18, 110), children: [
+      Row(children: [
+        const AppMark(size: 46),
+        const SizedBox(width: 12),
+        const Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('FAIRY TAIL', style: TextStyle(fontSize: 21, fontWeight: FontWeight.w900, letterSpacing: 2)),
+          Text('YOUR COMMUNITY, YOUR WORLD', style: TextStyle(fontSize: 9, color: Colors.white54, letterSpacing: 1.1)),
+        ])),
+        IconButton(onPressed: loadHome, icon: const Icon(Icons.refresh_rounded, color: Colors.white70)),
+      ]),
+      const SizedBox(height: 25),
+      Text('Welcome back, \${profile?['display_name']?.toString().isNotEmpty == true ? profile!['display_name'] : widget.identifier}',
+        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+      const SizedBox(height: 5),
+      const Text('তোমার কমিউনিটির নতুন আপডেট দেখো।', style: TextStyle(color: Color(0xFFB8B3D0))),
+      const SizedBox(height: 22),
+      Row(children: [
+        const Expanded(child: Text('Stories', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
+        TextButton(onPressed: () => setState(() => tab = 1), child: const Text('Chats')),
+      ]),
+      SizedBox(height: 105, child: ListView(scrollDirection: Axis.horizontal, children: [
+        _storyTile('Your Story', Icons.add_rounded, true),
+        _storyTile('Community', Icons.auto_awesome_rounded, false),
+        _storyTile('Friends', Icons.people_alt_rounded, false),
+      ])),
+      const SizedBox(height: 20),
+      GlassPanel(child: Row(children: [
+        const CircleAvatar(radius: 21, backgroundColor: Color(0xFF6753A8), child: Icon(Icons.edit_rounded, color: Colors.white)),
+        const SizedBox(width: 12),
+        const Expanded(child: Text('তোমার মনের কথা শেয়ার করো...', style: TextStyle(color: Colors.white70))),
+        IconButton(onPressed: _createPost, icon: const Icon(Icons.add_circle, color: Color(0xFFC7B5FF), size: 29)),
+      ])),
+      const SizedBox(height: 20),
+      Row(children: [
+        const Expanded(child: Text('News Feed', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold))),
+        IconButton(onPressed: loadHome, icon: const Icon(Icons.refresh, size: 19)),
+      ]),
+      if (loading) const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()))
+      else if (feed.isEmpty)
+        const GlassPanel(child: Text('এখনো কোনো পোস্ট নেই। প্রথম পোস্টটি তুমি করতে পারো!', style: TextStyle(color: Colors.white70)))
+      else
+        ...feed.map((post) => Padding(padding: const EdgeInsets.only(bottom: 12), child: GlassPanel(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text((post['display_name']?.toString().isNotEmpty == true) ? post['display_name'].toString() : post['identifier'].toString(),
+              style: const TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 10),
+            Text(post['body']?.toString() ?? '', style: const TextStyle(height: 1.5)),
+            if ((post['media_url']?.toString() ?? '').isNotEmpty) const Padding(
+              padding: EdgeInsets.only(top: 8), child: Text('Media attachment', style: TextStyle(color: Colors.white54))),
+          ]),
+        ))),
+      const SizedBox(height: 10),
+      const Center(child: Text('FAIRY TAIL • COMMUNITY', style: TextStyle(color: Colors.white30, fontSize: 10, letterSpacing: 1.3))),
     ]),
   );
+
+  Widget _storyTile(String title, IconData icon, bool own) => Container(
+    width: 82, margin: const EdgeInsets.only(right: 12), padding: const EdgeInsets.all(9),
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(20),
+      color: Colors.white.withOpacity(.07),
+      border: Border.all(color: Colors.white.withOpacity(.14)),
+    ),
+    child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+      CircleAvatar(radius: 25, backgroundColor: const Color(0xFF6F58B7),
+        child: Icon(icon, color: Colors.white, size: 23)),
+      const SizedBox(height: 7),
+      Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10)),
+    ]),
+  );
+
+  Future<void> _createPost() async {
+    final controller = TextEditingController();
+    final text = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+      backgroundColor: const Color(0xFF211B3B),
+      title: const Text('Create Post'),
+      content: TextField(controller: controller, maxLines: 4, decoration: const InputDecoration(hintText: 'কী শেয়ার করতে চাও?')),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+        FilledButton(onPressed: () => Navigator.pop(ctx, controller.text.trim()), child: const Text('Post')),
+      ],
+    ));
+    if (text == null || text.isEmpty) return;
+    try {
+      await ApiService.send('/api/feed', {'body': text});
+      await loadHome();
+      if (mounted) showMessage(context, 'পোস্ট করা হয়েছে।');
+    } catch (e) { if (mounted) showMessage(context, e.toString()); }
+  }
+
+  Widget _profileTab() => FutureBuilder<Map<String, dynamic>>(
+    future: ApiService.get('/api/profile'),
+    builder: (context, snapshot) {
+      final p = snapshot.data?['profile'] as Map<String, dynamic>?;
+      final display = p?['display_name']?.toString();
+      return ListView(padding: const EdgeInsets.fromLTRB(20, 25, 20, 110), children: [
+        const Text('Your Profile', style: TextStyle(fontSize: 25, fontWeight: FontWeight.w800)),
+        const SizedBox(height: 24),
+        GlassPanel(child: Column(children: [
+          const CircleAvatar(radius: 43, backgroundColor: Color(0xFF6753A8), child: Icon(Icons.person, size: 45)),
+          const SizedBox(height: 13),
+          Text(display?.isNotEmpty == true ? display! : widget.identifier,
+            style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
+          Text(widget.identifier, style: const TextStyle(color: Colors.white54)),
+          const SizedBox(height: 18),
+          const Text('Profile editing and photo uploads will be enabled with the media upload service.',
+            textAlign: TextAlign.center, style: TextStyle(color: Colors.white60, height: 1.5)),
+        ])),
+        const SizedBox(height: 14),
+        GlassPanel(child: Column(children: [
+          const ListTile(leading: Icon(Icons.settings_rounded), title: Text('Settings'), subtitle: Text('Account and app preferences')),
+          const Divider(color: Colors.white12),
+          ListTile(leading: const Icon(Icons.logout_rounded, color: Colors.redAccent),
+            title: const Text('Logout'), onTap: logout),
+        ])),
+      ]);
+    },
+  );
+}
+
+class ChatsTab extends StatefulWidget {
+  const ChatsTab({super.key});
+  @override
+  State<ChatsTab> createState() => _ChatsTabState();
+}
+
+class _ChatsTabState extends State<ChatsTab> {
+  List<dynamic> users = [];
+  bool busy = true;
+  @override
+  void initState() { super.initState(); load(); }
+  Future<void> load() async {
+    try {
+      final result = await ApiService.get('/api/users');
+      users = (result['users'] as List?) ?? [];
+    } catch (_) {}
+    if (mounted) setState(() => busy = false);
+  }
+  @override
+  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.fromLTRB(18, 20, 18, 110), children: [
+    const Text('Chats', style: TextStyle(fontSize: 27, fontWeight: FontWeight.w900)),
+    const SizedBox(height: 5),
+    const Text('তোমার বন্ধুদের সাথে কথা বলো', style: TextStyle(color: Colors.white60)),
+    const SizedBox(height: 22),
+    _chatEntry(context, 'Public Community', 'সবার সাথে কথা বলো', Icons.public_rounded,
+      () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatRoomPage(publicRoom: true)))),
+    const SizedBox(height: 10),
+    const Text('PERSONAL MESSAGES', style: TextStyle(fontSize: 10, letterSpacing: 1.5, color: Colors.white54)),
+    const SizedBox(height: 10),
+    if (busy) const Center(child: CircularProgressIndicator())
+    else if (users.isEmpty) const GlassPanel(child: Text('এখনো অন্য কোনো ইউজার নেই।', style: TextStyle(color: Colors.white70)))
+    else ...users.map((u) => Padding(padding: const EdgeInsets.only(bottom: 9), child: _chatEntry(
+      context,
+      (u['display_name']?.toString().isNotEmpty == true) ? u['display_name'].toString() : u['identifier'].toString(),
+      'Tap to start a private chat',
+      Icons.person_rounded,
+      () => Navigator.push(context, MaterialPageRoute(builder: (_) => ChatRoomPage(
+        publicRoom: false, peerId: int.parse(u['id'].toString()),
+        peerName: u['display_name']?.toString().isNotEmpty == true ? u['display_name'].toString() : u['identifier'].toString(),
+      ))),
+    ))),
+  ]);
+}
+
+Widget _chatEntry(BuildContext context, String title, String subtitle, IconData icon, VoidCallback onTap) =>
+  Material(color: Colors.transparent, child: InkWell(
+    borderRadius: BorderRadius.circular(22), onTap: onTap,
+    child: Container(padding: const EdgeInsets.all(15), decoration: BoxDecoration(
+      color: Colors.white.withOpacity(.07), borderRadius: BorderRadius.circular(22),
+      border: Border.all(color: Colors.white.withOpacity(.13))),
+      child: Row(children: [
+        CircleAvatar(radius: 25, backgroundColor: const Color(0xFF6550A8), child: Icon(icon, color: Colors.white)),
+        const SizedBox(width: 13),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 4), Text(subtitle, style: const TextStyle(fontSize: 12, color: Colors.white54)),
+        ])),
+        const Icon(Icons.chevron_right_rounded, color: Colors.white54),
+      ]),
+    ),
+  ));
+
+class ChatRoomPage extends StatefulWidget {
+  final bool publicRoom;
+  final int? peerId;
+  final String? peerName;
+  const ChatRoomPage({super.key, required this.publicRoom, this.peerId, this.peerName});
+  @override
+  State<ChatRoomPage> createState() => _ChatRoomPageState();
+}
+
+class _ChatRoomPageState extends State<ChatRoomPage> {
+  final input = TextEditingController();
+  List<dynamic> messages = [];
+  bool sending = false;
+  bool loading = true;
+  String get endpoint => widget.publicRoom ? '/api/chat/public' : '/api/chat/dm/\${widget.peerId}';
+  @override
+  void initState() { super.initState(); refresh(); }
+  @override
+  void dispose() { input.dispose(); super.dispose(); }
+  Future<void> refresh() async {
+    try {
+      final result = await ApiService.get(endpoint);
+      messages = (result['messages'] as List?) ?? [];
+    } catch (e) {
+      if (mounted) showMessage(context, e.toString());
+    }
+    if (mounted) setState(() => loading = false);
+  }
+  Future<void> send() async {
+    final text = input.text.trim();
+    if (text.isEmpty || sending) return;
+    setState(() => sending = true);
+    try {
+      await ApiService.send(endpoint, {'body': text, 'media_type': 'text'});
+      input.clear();
+      await refresh();
+    } catch (e) { if (mounted) showMessage(context, e.toString()); }
+    if (mounted) setState(() => sending = false);
+  }
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    resizeToAvoidBottomInset: true,
+    body: Stack(children: [
+      const GlowBackground(),
+      SafeArea(child: Column(children: [
+        Padding(padding: const EdgeInsets.fromLTRB(8, 8, 18, 12), child: Row(children: [
+          IconButton(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.arrow_back_ios_new_rounded)),
+          CircleAvatar(backgroundColor: const Color(0xFF6650A8),
+            child: Icon(widget.publicRoom ? Icons.public : Icons.person, color: Colors.white)),
+          const SizedBox(width: 11),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(widget.publicRoom ? 'Public Community' : (widget.peerName ?? 'Personal Chat'),
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            Text(widget.publicRoom ? 'Messages expire after 24 hours' : 'Private conversation',
+              style: const TextStyle(fontSize: 10, color: Colors.white54)),
+          ])),
+          IconButton(onPressed: refresh, icon: const Icon(Icons.refresh_rounded)),
+        ])),
+        Expanded(child: loading ? const Center(child: CircularProgressIndicator()) :
+          messages.isEmpty ? const Center(child: Text('কথা শুরু করো 👋', style: TextStyle(color: Colors.white60))) :
+          ListView.builder(reverse: false, padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+            itemCount: messages.length, itemBuilder: (context, index) {
+              final m = messages[index] as Map<String, dynamic>;
+              final mine = m['sender_id']?.toString() == _myId;
+              final body = m['body']?.toString() ?? '';
+              return Align(alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+                child: Container(constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * .78),
+                  margin: const EdgeInsets.symmetric(vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+                  decoration: BoxDecoration(
+                    gradient: mine ? const LinearGradient(colors: [Color(0xFF775ACB), Color(0xFF3B72A5)]) : null,
+                    color: mine ? null : const Color(0xAA28243F),
+                    borderRadius: BorderRadius.only(
+                      topLeft: const Radius.circular(19), topRight: const Radius.circular(19),
+                      bottomLeft: Radius.circular(mine ? 19 : 5), bottomRight: Radius.circular(mine ? 5 : 19)),
+                    border: Border.all(color: Colors.white.withOpacity(.12)),
+                  ),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    if (widget.publicRoom && !mine) Text(m['display_name']?.toString().isNotEmpty == true
+                      ? m['display_name'].toString() : (m['identifier']?.toString() ?? 'Member'),
+                      style: const TextStyle(fontSize: 10, color: Color(0xFFD5C5FF), fontWeight: FontWeight.bold)),
+                    Text(body, style: const TextStyle(color: Colors.white, height: 1.35)),
+                  ]),
+                ),
+              );
+            })),
+        Padding(padding: const EdgeInsets.fromLTRB(12, 7, 12, 12), child: ClipRRect(
+          borderRadius: BorderRadius.circular(25),
+          child: BackdropFilter(filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+            child: Container(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(color: const Color(0xCC25213B),
+                border: Border.all(color: Colors.white.withOpacity(.15)), borderRadius: BorderRadius.circular(25)),
+              child: Row(children: [
+                IconButton(onPressed: () => showMessage(context, 'Media upload API পরের ধাপে যুক্ত করতে হবে।'),
+                  icon: const Icon(Icons.add_circle_outline_rounded, color: Color(0xFFC7B5FF))),
+                Expanded(child: TextField(controller: input, minLines: 1, maxLines: 4,
+                  decoration: const InputDecoration(hintText: 'Message...', border: InputBorder.none),
+                  onSubmitted: (_) => send())),
+                IconButton(onPressed: sending ? null : send,
+                  icon: sending ? const SizedBox(width: 19, height: 19, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.send_rounded, color: Color(0xFFD6C7FF))),
+              ]),
+            ),
+          ),
+        )),
+      ])),
+    ]),
+  );
+  String get _myId => '';
+}
+
+class NotificationsTab extends StatelessWidget {
+  const NotificationsTab({super.key});
+  @override
+  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.fromLTRB(20, 25, 20, 110), children: [
+    const Text('Notifications', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
+    const SizedBox(height: 20),
+    const GlassPanel(child: Column(children: [
+      Icon(Icons.notifications_none_rounded, size: 42, color: Color(0xFFC7B5FF)),
+      SizedBox(height: 12),
+      Text('তোমার নোটিফিকেশন এখানে দেখা যাবে।', textAlign: TextAlign.center,
+        style: TextStyle(color: Colors.white70)),
+    ])),
+  ]);
 }
 
 class GlassField extends StatelessWidget {
