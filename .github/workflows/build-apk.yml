@@ -33,6 +33,6 @@ jobs:
       - name: Save APK
         uses: actions/upload-artifact@v4
         with:
-          name: Firey-Tail-APK
+          name: FAIRY-TAIL-APK
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
