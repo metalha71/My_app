@@ -18,6 +18,9 @@ jobs:
           cache: true
       - name: Generate Android project files
         run: flutter create --platforms=android --org com.fairytail.community .
+      - name: Add Android internet permission
+        run: |
+          grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml || sed -i '/<manifest/a\    <uses-permission android:name="android.permission.INTERNET" />' android/app/src/main/AndroidManifest.xml
       - name: Install packages
         run: flutter pub get
       - name: Generate launcher icon
