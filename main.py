@@ -1,4 +1,4 @@
-import os, sqlite3, secrets, hashlib, hmac, time, re
+import os, sqlite3, secrets, hashlib, hmac, time, re, json
 from pathlib import Path
 from typing import Optional
 from fastapi import FastAPI, HTTPException, Header, UploadFile, File, Form
@@ -6,6 +6,14 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+
+try:
+    import firebase_admin
+    from firebase_admin import credentials, messaging
+except Exception:
+    firebase_admin = None
+    credentials = None
+    messaging = None
 import uvicorn
 
 ROOT = Path(__file__).parent
@@ -51,6 +59,14 @@ def init_db():
         con.execute("""CREATE TABLE IF NOT EXISTS settings(
             key TEXT PRIMARY KEY, value TEXT NOT NULL
         )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS device_tokens(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            token TEXT NOT NULL UNIQUE,
+            platform TEXT NOT NULL DEFAULT 'android',
+            updated_at INTEGER NOT NULL
+        )""")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_device_tokens_user ON device_tokens(user_id)")
 
         con.execute("""CREATE TABLE IF NOT EXISTS profiles(
             user_id INTEGER PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '',
@@ -91,6 +107,61 @@ def init_db():
             (APP_NAME,)
         )
 init_db()
+
+
+def firebase_ready():
+    if firebase_admin is None:
+        return False
+    try:
+        if not firebase_admin._apps:
+            credential_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
+            if not credential_path or not Path(credential_path).is_file():
+                return False
+            firebase_admin.initialize_app(credentials.Certificate(credential_path))
+        return True
+    except Exception as exc:
+        print(f"Firebase initialization failed: {exc}", flush=True)
+        return False
+
+
+def send_push_to_users(user_ids, title, body, data=None):
+    if not firebase_ready():
+        return {"sent": 0, "failed": 0, "reason": "firebase_not_ready"}
+    ids = sorted({int(x) for x in user_ids if x})
+    if not ids:
+        return {"sent": 0, "failed": 0}
+    with db() as con:
+        placeholders = ",".join("?" for _ in ids)
+        rows = con.execute(f"SELECT id,token FROM device_tokens WHERE user_id IN ({placeholders})", ids).fetchall()
+    if not rows:
+        return {"sent": 0, "failed": 0, "reason": "no_registered_devices"}
+    sent = failed = 0
+    payload = {str(k): str(v)[:500] for k, v in (data or {}).items()}
+    for offset in range(0, len(rows), 500):
+        batch = rows[offset:offset + 500]
+        msg = messaging.MulticastMessage(
+            notification=messaging.Notification(title=str(title)[:120], body=str(body)[:500]),
+            data=payload,
+            tokens=[r["token"] for r in batch],
+            android=messaging.AndroidConfig(priority="high"),
+        )
+        try:
+            response = messaging.send_each_for_multicast(msg)
+            sent += response.success_count
+            failed += response.failure_count
+            invalid = []
+            for row, result in zip(batch, response.responses):
+                if not result.success and result.exception and getattr(result.exception, "code", "") in (
+                    "messaging/registration-token-not-registered", "messaging/invalid-registration-token"
+                ):
+                    invalid.append(row["id"])
+            if invalid:
+                with db() as con:
+                    con.executemany("DELETE FROM device_tokens WHERE id=?", [(x,) for x in invalid])
+        except Exception as exc:
+            failed += len(batch)
+            print(f"Firebase send failed: {exc}", flush=True)
+    return {"sent": sent, "failed": failed}
 
 def setting(key, default=""):
     with db() as con:
@@ -148,6 +219,16 @@ class AdminLogin(BaseModel):
 class UserUpdate(BaseModel):
     banned: bool
 
+class DeviceTokenBody(BaseModel):
+    token: str
+    platform: str = "android"
+
+class AdminPushBody(BaseModel):
+    user_id: int
+    title: str
+    body: str
+    data: dict = {}
+
 @app.get("/", response_class=HTMLResponse)
 def home():
     return (STATIC/"index.html").read_text(encoding="utf-8")
@@ -160,7 +241,8 @@ def admin_page():
 def health():
     with db() as con:
         con.execute("SELECT 1").fetchone()
-    return {"status":"ok","app":APP_NAME,"stage":"auth-api-v2.1"}
+    return {"status":"ok","app":APP_NAME,"stage":"auth-api-v2.2-push",
+            "firebase_ready": firebase_ready()}
 
 @app.get("/api/app-info")
 def app_info():
@@ -223,6 +305,49 @@ def me(authorization: Optional[str]=Header(default=None)):
     row=session_from_header(authorization)
     with db() as con: user=con.execute("SELECT id,identifier,created_at FROM users WHERE id=?",(row["user_id"],)).fetchone()
     return {"status":"ok","user":dict(user)}
+
+@app.post("/api/notifications/register")
+def register_device(body: DeviceTokenBody, authorization: Optional[str] = Header(default=None)):
+    uid = current_user_id(authorization)
+    token = body.token.strip()
+    if len(token) < 30 or len(token) > 4096:
+        raise HTTPException(400, "FCM Token সঠিক নয়।")
+    platform = body.platform.strip().lower()[:20] or "android"
+    with db() as con:
+        con.execute("""INSERT INTO device_tokens(user_id,token,platform,updated_at)
+            VALUES(?,?,?,?) ON CONFLICT(token) DO UPDATE SET
+            user_id=excluded.user_id, platform=excluded.platform, updated_at=excluded.updated_at""",
+            (uid, token, platform, int(time.time())))
+    return {"status": "ok"}
+
+@app.delete("/api/notifications/unregister")
+def unregister_device(body: DeviceTokenBody, authorization: Optional[str] = Header(default=None)):
+    uid = current_user_id(authorization)
+    with db() as con:
+        con.execute("DELETE FROM device_tokens WHERE user_id=? AND token=?", (uid, body.token.strip()))
+    return {"status": "ok"}
+
+@app.post("/api/notifications/test")
+def test_notification(authorization: Optional[str] = Header(default=None)):
+    uid = current_user_id(authorization)
+    result = send_push_to_users([uid], "FAIRY TAIL", "নোটিফিকেশন ঠিকভাবে কাজ করছে!", {"type": "test"})
+    if result.get("reason") == "firebase_not_ready":
+        raise HTTPException(503, "Firebase সেটআপ সম্পূর্ণ হয়নি।")
+    return {"status": "ok", **result}
+
+@app.post("/api/admin/notifications/send")
+def admin_send_notification(body: AdminPushBody, authorization: Optional[str] = Header(default=None)):
+    session_from_header(authorization, admin=True)
+    if not body.title.strip() or not body.body.strip():
+        raise HTTPException(400, "Title এবং message দিতে হবে।")
+    with db() as con:
+        user = con.execute("SELECT id FROM users WHERE id=? AND banned=0", (body.user_id,)).fetchone()
+    if not user:
+        raise HTTPException(404, "ইউজার পাওয়া যায়নি।")
+    result = send_push_to_users([body.user_id], body.title, body.body, body.data)
+    if result.get("reason") == "firebase_not_ready":
+        raise HTTPException(503, "Firebase সেটআপ সম্পূর্ণ হয়নি।")
+    return {"status": "ok", **result}
 
 @app.post("/api/admin/login")
 def admin_login(body: AdminLogin):
@@ -448,6 +573,8 @@ def send_dm(peer_id:int, body:ChatMessage, authorization: Optional[str]=Header(d
         if not peer: raise HTTPException(404,"ইউজার পাওয়া যায়নি।")
         cur=con.execute("""INSERT INTO messages(sender_id,receiver_id,room,body,media_url,media_type,created_at)
             VALUES(?,?,'dm',?,?,?,?)""",(uid,peer_id,text,body.media_url[:2000],body.media_type[:20],int(time.time())))
+    send_push_to_users([peer_id], "নতুন মেসেজ", text or "তোমাকে একটি মিডিয়া মেসেজ পাঠানো হয়েছে।",
+                       {"type": "dm", "peer_id": uid})
     return {"status":"ok","message_id":cur.lastrowid,"expires_in":30*86400}
 
 
@@ -498,6 +625,8 @@ def start_voice_call(peer_id: int, authorization: Optional[str] = Header(default
         call_id = secrets.token_urlsafe(18)
         con.execute("""INSERT INTO calls(id,caller_id,callee_id,status,created_at,updated_at)
             VALUES(?,?,?,'ringing',?,?)""", (call_id, uid, peer_id, now, now))
+    send_push_to_users([peer_id], "ইনকামিং ভয়েস কল", "তোমাকে FAIRY TAIL-এ কল করা হচ্ছে।",
+                       {"type": "incoming_call", "call_id": call_id, "caller_id": uid})
     return {"status": "ok", "call_id": call_id, "call_status": "ringing"}
 
 @app.get("/api/calls/incoming")
