@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-const String apiBaseUrl = 'https://ayangloryhub.apps.bot-hosting.cloud';
+const String apiBaseUrl = 'https://fairytail.apps.bot-hosting.cloud';
 
 void main() => runApp(const FairyTailApp());
 
@@ -13,7 +13,7 @@ class FairyTailApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'FAIRY TAIL',
+      title: 'Firey Tail',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
@@ -76,14 +76,14 @@ class _WelcomeGateState extends State<WelcomeGate> {
 
   Future<void> _checkSession() async {
     final prefs = await SharedPreferences.getInstance();
-    final pending = prefs.getBool('pending_approval') ?? false;
     final identifier = prefs.getString('identifier');
+    final token = prefs.getString('access_token');
     if (!mounted) return;
-    if (pending) {
-      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const PendingPage()));
-    } else if (identifier != null) {
+    if (identifier != null && token != null && token.isNotEmpty) {
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => HomePage(identifier: identifier)));
     } else {
+      await prefs.clear();
+      if (!mounted) return;
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const AuthPage()));
     }
   }
@@ -138,27 +138,15 @@ class _AuthPageState extends State<AuthPage> {
         {'identifier': id, 'password': pass},
       );
       if (!mounted) return;
-      if (isRegister) {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setBool('pending_approval', true);
-        await prefs.setString('identifier', id);
-        if (!mounted) return;
-        Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const PendingPage()));
-      } else {
-        if (result['status'] == 'pending' || result['approved'] == false) {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setBool('pending_approval', true);
-          await prefs.setString('identifier', id);
-          if (!mounted) return;
-          Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const PendingPage()));
-        } else {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString('identifier', id);
-          await prefs.setBool('pending_approval', false);
-          if (!mounted) return;
-          Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => HomePage(identifier: id)));
-        }
+      final token = result['access_token']?.toString();
+      if (token == null || token.isEmpty) {
+        throw ApiException('সার্ভার নিরাপদ Login Token দেয়নি। Backend আপডেট প্রয়োজন।');
       }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('identifier', id);
+      await prefs.setString('access_token', token);
+      if (!mounted) return;
+      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => HomePage(identifier: id)));
     } catch (e) {
       if (mounted) showMessage(context, e is ApiException ? e.message : 'ইন্টারনেট সংযোগ পরীক্ষা করো।');
     } finally {
@@ -182,7 +170,7 @@ class _AuthPageState extends State<AuthPage> {
                     const SizedBox(height: 24),
                     const AppMark(size: 92),
                     const SizedBox(height: 18),
-                    const Text('FAIRY TAIL', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w900, letterSpacing: 3)),
+                    const Text('Firey Tail', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w900, letterSpacing: 3)),
                     const SizedBox(height: 7),
                     Text(isRegister ? 'নতুন অ্যাকাউন্ট তৈরি করো' : 'তোমার কমিউনিটিতে ফিরে এসো',
                       style: const TextStyle(color: Color(0xFFB7B2D0), fontSize: 14)),
@@ -241,46 +229,6 @@ class _AuthPageState extends State<AuthPage> {
   }
 }
 
-class PendingPage extends StatelessWidget {
-  const PendingPage({super.key});
-  Future<void> contactAdmin() async {
-    // Admin WhatsApp number will be configured after it is provided.
-  }
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    body: Stack(children: [
-      const GlowBackground(),
-      SafeArea(child: Center(child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: GlassPanel(child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Icon(Icons.hourglass_top_rounded, size: 58, color: Color(0xFFC5B3FF)),
-          const SizedBox(height: 20),
-          const Text('WAIT FOR ADMIN APPROVAL', textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 19, fontWeight: FontWeight.w900, letterSpacing: 1)),
-          const SizedBox(height: 12),
-          const Text('তোমার অ্যাকাউন্ট তৈরি হয়েছে। Admin অনুমোদন দিলে তুমি Login করতে পারবে।',
-            textAlign: TextAlign.center, style: TextStyle(color: Color(0xFFC4C0D8), height: 1.6)),
-          const SizedBox(height: 22),
-          OutlinedButton.icon(
-            onPressed: () => showMessage(context, 'Admin-এর WhatsApp নম্বর সেট করা হলে এই বাটন চালু হবে।'),
-            icon: const Icon(Icons.chat_bubble_outline),
-            label: const Text('CONTACT ADMIN'),
-            style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Color(0xFF9A83E8)),
-              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14)),
-          ),
-          const SizedBox(height: 10),
-          TextButton(onPressed: () async {
-            final prefs = await SharedPreferences.getInstance();
-            await prefs.remove('pending_approval');
-            await prefs.remove('identifier');
-            if (context.mounted) Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const AuthPage()), (_) => false);
-          }, child: const Text('Back to Login')),
-        ])),
-      ))),
-    ]),
-  );
-}
-
 class HomePage extends StatelessWidget {
   final String identifier;
   const HomePage({super.key, required this.identifier});
@@ -294,7 +242,7 @@ class HomePage extends StatelessWidget {
           Row(children: [
             const AppMark(size: 48),
             const SizedBox(width: 12),
-            const Expanded(child: Text('FAIRY TAIL', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: 2))),
+            const Expanded(child: Text('Firey Tail', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: 2))),
             IconButton(onPressed: () async {
               final prefs = await SharedPreferences.getInstance();
               await prefs.clear();
@@ -322,7 +270,7 @@ class HomePage extends StatelessWidget {
             Text('Coming soon', style: TextStyle(color: Colors.white38, fontSize: 12)),
           ])),
           const Spacer(),
-          const Center(child: Text('FAIRY TAIL • USER APP v1.0', style: TextStyle(color: Colors.white30, fontSize: 10, letterSpacing: 1.2))),
+          const Center(child: Text('Firey Tail • USER APP v1.0', style: TextStyle(color: Colors.white30, fontSize: 10, letterSpacing: 1.2))),
         ]),
       )),
     ]),
