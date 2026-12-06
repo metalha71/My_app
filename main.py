@@ -399,7 +399,7 @@ def send_public_message(body: ChatMessage, authorization: Optional[str]=Header(d
     if len(text)>5000: raise HTTPException(400,"মেসেজ ৫০০০ অক্ষরের মধ্যে রাখো।")
     with db() as con:
         cur=con.execute("""INSERT INTO messages(sender_id,room,body,media_url,media_type,created_at)
-            VALUES(?,'public',?,?,?,?,?)""",(uid,text,body.media_url[:2000],body.media_type[:20],int(time.time())))
+            VALUES(?,'public',?,?,?,?)""",(uid,text,body.media_url[:2000],body.media_type[:20],int(time.time())))
     return {"status":"ok","message_id":cur.lastrowid}
 
 @app.get("/api/chat/dm/{peer_id}")
