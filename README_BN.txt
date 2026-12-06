@@ -38,3 +38,17 @@ https://ayangloryhub.apps.bot-hosting.cloud
 - আসল Admin API যুক্ত না হওয়া পর্যন্ত এটি production-ready নয়।
 - APK signing key ও server secret কখনো প্রকাশ্যে দেবে না।
 - App-এর package ID ও signing key ভবিষ্যৎ update-এর সময় একই রাখতে হবে।
+
+
+নতুন আপডেট:
+- অ্যাপের নাম Firey Tail করা হয়েছে।
+- আপনার দেওয়া F লোগো launcher icon হিসেবে যোগ করা হয়েছে।
+- Registration সফল হলে সঙ্গে সঙ্গে Home পেজে যাবে।
+- Admin approval/Pending screen বাদ দেওয়া হয়েছে।
+- Login ও Registration API থেকে access_token ফেরত আসা বাধ্যতামূলক।
+- পুরোনো অ্যাপ আপডেট করতে একই Android application ID এবং signing key প্রয়োজন।
+- এই ZIP হলো Flutter source project; এটি নিজে থেকে APK নয়।
+
+নতুন Website/API Base URL:
+https://fairytail.apps.bot-hosting.cloud
+অ্যাপের API এখন এই নতুন ঠিকানায় যুক্ত করা হয়েছে।
