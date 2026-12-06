@@ -1,9 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-const String apiBaseUrl = 'https://fairytail.apps.bot-hosting.cloud';
+const String apiBaseUrl = 'https://ayangloryhub.apps.bot-hosting.cloud';
 
 void main() => runApp(const FairyTailApp());
 
@@ -13,7 +14,7 @@ class FairyTailApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Firey Tail',
+      title: 'FAIRY TAIL',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
@@ -147,8 +148,12 @@ class _AuthPageState extends State<AuthPage> {
       await prefs.setString('access_token', token);
       if (!mounted) return;
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => HomePage(identifier: id)));
+    } on SocketException {
+      if (mounted) showMessage(context, 'সার্ভারের সাথে সংযোগ করা যাচ্ছে না। ইন্টারনেট ও সার্ভার ঠিকানা পরীক্ষা করো।');
+    } on TimeoutException {
+      if (mounted) showMessage(context, 'সার্ভার থেকে উত্তর আসতে দেরি হচ্ছে। কিছুক্ষণ পর আবার চেষ্টা করো।');
     } catch (e) {
-      if (mounted) showMessage(context, e is ApiException ? e.message : 'ইন্টারনেট সংযোগ পরীক্ষা করো।');
+      if (mounted) showMessage(context, e is ApiException ? e.message : 'Login ব্যর্থ হয়েছে। সার্ভারের API চালু আছে কি না পরীক্ষা করো।');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -170,7 +175,7 @@ class _AuthPageState extends State<AuthPage> {
                     const SizedBox(height: 24),
                     const AppMark(size: 92),
                     const SizedBox(height: 18),
-                    const Text('Firey Tail', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w900, letterSpacing: 3)),
+                    const Text('FAIRY TAIL', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w900, letterSpacing: 3)),
                     const SizedBox(height: 7),
                     Text(isRegister ? 'নতুন অ্যাকাউন্ট তৈরি করো' : 'তোমার কমিউনিটিতে ফিরে এসো',
                       style: const TextStyle(color: Color(0xFFB7B2D0), fontSize: 14)),
@@ -242,7 +247,7 @@ class HomePage extends StatelessWidget {
           Row(children: [
             const AppMark(size: 48),
             const SizedBox(width: 12),
-            const Expanded(child: Text('Firey Tail', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: 2))),
+            const Expanded(child: Text('FAIRY TAIL', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: 2))),
             IconButton(onPressed: () async {
               final prefs = await SharedPreferences.getInstance();
               await prefs.clear();
@@ -270,7 +275,7 @@ class HomePage extends StatelessWidget {
             Text('Coming soon', style: TextStyle(color: Colors.white38, fontSize: 12)),
           ])),
           const Spacer(),
-          const Center(child: Text('Firey Tail • USER APP v1.0', style: TextStyle(color: Colors.white30, fontSize: 10, letterSpacing: 1.2))),
+          const Center(child: Text('FAIRY TAIL • USER APP v1.0', style: TextStyle(color: Colors.white30, fontSize: 10, letterSpacing: 1.2))),
         ]),
       )),
     ]),
