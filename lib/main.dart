@@ -377,7 +377,7 @@ class _HomePageState extends State<HomePage> {
         IconButton(onPressed: loadHome, icon: const Icon(Icons.refresh_rounded, color: Colors.white70)),
       ]),
       const SizedBox(height: 25),
-      Text('Welcome back, \${profile?['display_name']?.toString().isNotEmpty == true ? profile!['display_name'] : widget.identifier}',
+      Text('Welcome back, ${profile?['display_name']?.toString().isNotEmpty == true ? profile!['display_name'] : widget.identifier}',
         style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
       const SizedBox(height: 5),
       const Text('তোমার কমিউনিটির নতুন আপডেট দেখো।', style: TextStyle(color: Color(0xFFB8B3D0))),
@@ -563,7 +563,7 @@ class _ChatRoomPageState extends State<ChatRoomPage> {
   bool sending = false;
   bool loading = true;
   String currentUserId = '';
-  String get endpoint => widget.publicRoom ? '/api/chat/public' : '/api/chat/dm/\${widget.peerId}';
+  String get endpoint => widget.publicRoom ? '/api/chat/public' : '/api/chat/dm/${widget.peerId}';
   @override
   void initState() { super.initState(); refresh(); loadCurrentUser(); }
   Future<void> loadCurrentUser() async {
