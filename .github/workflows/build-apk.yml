@@ -18,6 +18,10 @@ jobs:
           cache: true
       - name: Generate Android project files
         run: flutter create --platforms=android --org com.fairytail.community .
+      - name: Set Android compile SDK
+        run: |
+          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 35/' android/app/build.gradle.kts
+          grep -q 'compileSdk = 35' android/app/build.gradle.kts
       - name: Configure Google Services Gradle plugin
         run: |
           sed -i '/plugins {/a\\    id("com.google.gms.google-services") version "4.4.2" apply false' android/settings.gradle.kts
