@@ -15,7 +15,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Import files from uploaded ZIP
+      - name: Import project files from ZIP
         run: |
           python - <<'PY'
           from pathlib import Path
@@ -25,15 +25,16 @@ jobs:
           archive = Path("incoming/FAIRY-TAIL-app-build.zip")
           if not archive.is_file():
               raise SystemExit(
-                  "ZIP not found. Upload it to incoming/FAIRY-TAIL-app-build.zip first."
+                  "ZIP not found: incoming/FAIRY-TAIL-app-build.zip"
               )
 
+          # Workflow files are intentionally excluded because this GitHub
+          # connection does not have the required 'workflows' permission.
           allowed = {
               "APP_NAME.txt",
               "main.py",
               "README_BN.txt",
               "assets/app_icon.png",
-              ".github/workflows/build-apk.yml",
               "analysis_options.yaml",
               ".gitignore",
               "android/app/google-services.json",
@@ -61,7 +62,7 @@ jobs:
                   while name.startswith("./"):
                       name = name[2:]
                   if name not in allowed:
-                      print(f"Skipping unapproved path: {name}")
+                      print(f"Skipping file: {name}")
                       continue
                   target = Path(name)
                   target.parent.mkdir(parents=True, exist_ok=True)
@@ -75,9 +76,14 @@ jobs:
           for name in copied:
               print(f" - {name}")
 
+          # Remove the archive before the same commit, so no second push
+          # is needed and the ZIP is not left in the repository.
+          archive.unlink(missing_ok=True)
+
           subprocess.run(["git", "config", "user.name", "github-actions[bot]"], check=True)
           subprocess.run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=True)
-          subprocess.run(["git", "add", *copied], check=True)
+          subprocess.run(["git", "add", "-A"], check=True)
+
           result = subprocess.run(["git", "diff", "--cached", "--quiet"])
           if result.returncode == 0:
               print("No file changes to commit.")
@@ -86,17 +92,5 @@ jobs:
                   ["git", "commit", "-m", "Import project files from uploaded ZIP"],
                   check=True,
               )
-              subprocess.run(["git", "push"], check=True)
+              subprocess.run(["git", "push", "origin", "HEAD:main"], check=True)
           PY
-
-      - name: Remove uploaded ZIP
-        if: always()
-        run: |
-          rm -f incoming/FAIRY-TAIL-app-build.zip
-          if ! git diff --quiet -- incoming/FAIRY-TAIL-app-build.zip; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -u incoming/FAIRY-TAIL-app-build.zip
-            git commit -m "Remove imported project ZIP" || true
-            git push || true
-          fi
