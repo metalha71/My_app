@@ -1,0 +1,102 @@
+name: Import project ZIP
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Import files from uploaded ZIP
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import subprocess
+
+          archive = Path("incoming/FAIRY-TAIL-app-build.zip")
+          if not archive.is_file():
+              raise SystemExit(
+                  "ZIP not found. Upload it to incoming/FAIRY-TAIL-app-build.zip first."
+              )
+
+          allowed = {
+              "APP_NAME.txt",
+              "main.py",
+              "README_BN.txt",
+              "assets/app_icon.png",
+              ".github/workflows/build-apk.yml",
+              "analysis_options.yaml",
+              ".gitignore",
+              "android/app/google-services.json",
+              "android/README.md",
+              "android/README_ANDROID.txt",
+              "lib/util.dart",
+              "lib/call_page.dart",
+              "lib/emoji_data.dart",
+              "lib/main.dart",
+              "lib/api.dart",
+              "lib/profile.dart",
+              "lib/glass.dart",
+              "lib/chat_page.dart",
+              "lib/home.dart",
+              "lib/push.dart",
+              "pubspec.yaml",
+          }
+
+          copied = []
+          with ZipFile(archive) as z:
+              for info in z.infolist():
+                  if info.is_dir():
+                      continue
+                  name = info.filename.replace("\\", "/")
+                  while name.startswith("./"):
+                      name = name[2:]
+                  if name not in allowed:
+                      print(f"Skipping unapproved path: {name}")
+                      continue
+                  target = Path(name)
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(z.read(info))
+                  copied.append(name)
+
+          if not copied:
+              raise SystemExit("No approved project files were found in the ZIP.")
+
+          print("Imported files:")
+          for name in copied:
+              print(f" - {name}")
+
+          subprocess.run(["git", "config", "user.name", "github-actions[bot]"], check=True)
+          subprocess.run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=True)
+          subprocess.run(["git", "add", *copied], check=True)
+          result = subprocess.run(["git", "diff", "--cached", "--quiet"])
+          if result.returncode == 0:
+              print("No file changes to commit.")
+          else:
+              subprocess.run(
+                  ["git", "commit", "-m", "Import project files from uploaded ZIP"],
+                  check=True,
+              )
+              subprocess.run(["git", "push"], check=True)
+          PY
+
+      - name: Remove uploaded ZIP
+        if: always()
+        run: |
+          rm -f incoming/FAIRY-TAIL-app-build.zip
+          if ! git diff --quiet -- incoming/FAIRY-TAIL-app-build.zip; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -u incoming/FAIRY-TAIL-app-build.zip
+            git commit -m "Remove imported project ZIP" || true
+            git push || true
+          fi
