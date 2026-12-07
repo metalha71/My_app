@@ -20,7 +20,7 @@ jobs:
         run: flutter create --platforms=android --org com.fairytail.community .
       - name: Set Android compile SDK
         run: |
-          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 35/' android/app/build.gradle.kts
+          sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' android/app/build.gradle.kts
           grep -q 'compileSdk = 35' android/app/build.gradle.kts
       - name: Configure Google Services Gradle plugin
         run: |
