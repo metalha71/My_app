@@ -478,20 +478,91 @@ ADMIN_PROGRESS_JS = r"""
 ADMIN_BROADCAST_JS = r"""
 (function () {
   function start() {
-    if (document.getElementById('ft-broadcast-panel')) return;
+    if (document.getElementById('ft-broadcast-launcher')) return;
+    var launcher = document.createElement('button');
+    launcher.id = 'ft-broadcast-launcher';
+    launcher.type = 'button';
+    launcher.title = 'Everyone Message — টেনে সরাও, চাপলে খুলবে';
+    launcher.setAttribute('aria-label', 'Everyone Message খুলুন');
+    launcher.textContent = '✉';
+    launcher.style.cssText = 'position:fixed;right:18px;bottom:22px;z-index:99990;width:58px;height:58px;border-radius:50%;padding:0;border:1px solid rgba(255,255,255,.55);background:linear-gradient(135deg,#27dca5,#568dff);color:#07152d;font-size:25px;font-weight:900;box-shadow:0 10px 30px rgba(0,0,0,.38),0 0 22px rgba(39,220,165,.28);cursor:grab;touch-action:none;user-select:none';
     var panel = document.createElement('section');
     panel.id = 'ft-broadcast-panel';
-    panel.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:99990;width:min(92vw,370px);padding:18px;border-radius:22px;background:rgba(10,18,48,.96);border:1px solid rgba(120,245,210,.45);box-shadow:0 16px 55px rgba(0,0,0,.45);color:#fff;font:14px system-ui,sans-serif';
-    panel.innerHTML = '<div style="font-weight:800;font-size:17px;margin-bottom:5px">Everyone Message</div>' +
+    panel.hidden = true;
+    panel.style.cssText = 'position:fixed;z-index:99989;display:none;box-sizing:border-box;width:min(92vw,370px);max-height:min(78vh,620px);overflow:auto;padding:16px;border-radius:22px;background:rgba(10,18,48,.97);border:1px solid rgba(120,245,210,.45);box-shadow:0 16px 55px rgba(0,0,0,.48);color:#fff;font:14px system-ui,sans-serif;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)';
+    panel.innerHTML =
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:5px">' +
+        '<div style="font-weight:800;font-size:17px">Everyone Message</div>' +
+        '<button type="button" id="ft-bclose" aria-label="বন্ধ করো" style="width:34px;height:34px;padding:0;border-radius:50%;background:#ffffff18;color:#fff;font-size:19px">×</button>' +
+      '</div>' +
       '<div style="color:#aebbdc;font-size:12px;margin-bottom:12px">সব অ্যাপ ব্যবহারকারীর ফোনে নোটিফিকেশন পাঠাও</div>' +
       '<input id="ft-bpass" type="password" autocomplete="current-password" placeholder="Admin password" style="box-sizing:border-box;width:100%;padding:11px;border-radius:11px;border:1px solid #52618c;background:#111c40;color:white;margin-bottom:8px">' +
       '<input id="ft-btitle" maxlength="120" placeholder="নোটিফিকেশন Title" value="FAIRY TAIL" style="box-sizing:border-box;width:100%;padding:11px;border-radius:11px;border:1px solid #52618c;background:#111c40;color:white;margin-bottom:8px">' +
       '<textarea id="ft-bbody" maxlength="500" rows="3" placeholder="সবার জন্য মেসেজ লিখো..." style="box-sizing:border-box;width:100%;padding:11px;border-radius:11px;border:1px solid #52618c;background:#111c40;color:white;resize:vertical;margin-bottom:8px"></textarea>' +
       '<input id="ft-blink" type="url" maxlength="2048" placeholder="Check Here লিংক (ঐচ্ছিক)" style="box-sizing:border-box;width:100%;padding:11px;border-radius:11px;border:1px solid #52618c;background:#111c40;color:white;margin-bottom:10px">' +
-      '<button id="ft-bsend" style="width:100%;padding:12px;border:0;border-radius:12px;background:linear-gradient(90deg,#27dca5,#568dff);color:#06152b;font-weight:900">সবাইকে পাঠাও</button>' +
-      '<div id="ft-bstatus" aria-live="polite" style="font-size:12px;color:#b7c4e6;margin-top:9px"></div>';
+      '<button id="ft-bsend" type="button" style="width:100%;padding:12px;border:0;border-radius:12px;background:linear-gradient(90deg,#27dca5,#568dff);color:#06152b;font-weight:900">সবাইকে পাঠাও</button>' +
+      '<div id="ft-bstatus" aria-live="polite" style="font-size:12px;color:#b7c4e6;margin-top:9px"></div>' +
+      '<div style="font-size:11px;color:#8796bd;margin-top:8px">গোল বাটনটি ধরে টেনে Admin Panel-এর যেকোনো জায়গায় সরাতে পারবে।</div>';
+    document.body.appendChild(launcher);
     document.body.appendChild(panel);
     var $ = function(id) { return panel.querySelector('#ft-b' + id); };
+    var moved = false, pointer = null, sx = 0, sy = 0, ox = 0, oy = 0;
+    function clampPosition(left, top) {
+      var margin = 8, maxX = Math.max(margin, window.innerWidth - launcher.offsetWidth - margin);
+      var maxY = Math.max(margin, window.innerHeight - launcher.offsetHeight - margin);
+      launcher.style.left = Math.max(margin, Math.min(maxX, left)) + 'px';
+      launcher.style.top = Math.max(margin, Math.min(maxY, top)) + 'px';
+      launcher.style.right = 'auto'; launcher.style.bottom = 'auto';
+    }
+    try {
+      var saved = JSON.parse(localStorage.getItem('ft_broadcast_launcher_pos') || 'null');
+      if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) clampPosition(saved.x, saved.y);
+    } catch (e) {}
+    function placePanel() {
+      var r = launcher.getBoundingClientRect();
+      var w = Math.min(370, window.innerWidth - 16);
+      var h = Math.min(panel.scrollHeight || 440, window.innerHeight * .78);
+      var left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width - w));
+      var top = r.top - h - 12;
+      if (top < 8) top = Math.min(window.innerHeight - h - 8, r.bottom + 12);
+      panel.style.width = 'min(92vw,370px)';
+      panel.style.left = left + 'px'; panel.style.top = Math.max(8, top) + 'px';
+    }
+    function openPanel() { panel.hidden = false; panel.style.display = 'block'; placePanel(); launcher.setAttribute('aria-label','Everyone Message বন্ধ করুন'); }
+    function closePanel() { panel.style.display = 'none'; panel.hidden = true; launcher.setAttribute('aria-label','Everyone Message খুলুন'); }
+    launcher.addEventListener('pointerdown', function(e) {
+      if (e.button !== undefined && e.button !== 0) return;
+      pointer = e.pointerId; moved = false; sx = e.clientX; sy = e.clientY;
+      var r = launcher.getBoundingClientRect(); ox = r.left; oy = r.top;
+      launcher.style.cursor = 'grabbing';
+      try { launcher.setPointerCapture(pointer); } catch (_) {}
+    });
+    launcher.addEventListener('pointermove', function(e) {
+      if (pointer === null || e.pointerId !== pointer) return;
+      var dx = e.clientX - sx, dy = e.clientY - sy;
+      if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
+      if (moved) { clampPosition(ox + dx, oy + dy); if (!panel.hidden) placePanel(); }
+    });
+    function endDrag(e) {
+      if (pointer === null || (e && e.pointerId !== pointer)) return;
+      if (moved) {
+        var r = launcher.getBoundingClientRect();
+        try { localStorage.setItem('ft_broadcast_launcher_pos', JSON.stringify({x:r.left,y:r.top})); } catch (_) {}
+      }
+      pointer = null; launcher.style.cursor = 'grab';
+    }
+    launcher.addEventListener('pointerup', endDrag);
+    launcher.addEventListener('pointercancel', endDrag);
+    launcher.addEventListener('click', function() {
+      if (moved) { moved = false; return; }
+      if (panel.hidden) openPanel(); else closePanel();
+    });
+    $('close').addEventListener('click', closePanel);
+    window.addEventListener('resize', function() {
+      var r = launcher.getBoundingClientRect();
+      clampPosition(r.left, r.top);
+      if (!panel.hidden) placePanel();
+    });
     $('send').addEventListener('click', async function() {
       var pass = $('pass').value, title = $('title').value.trim(), body = $('body').value.trim(), link = $('link').value.trim();
       if (!pass || !title || !body) { $('status').textContent = 'Password, Title ও Message পূরণ করো।'; return; }
