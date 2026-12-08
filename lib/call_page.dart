@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'api.dart';
 import 'glass.dart';
 import 'util.dart';
+import 'sound_service.dart';
 
 /// একসাথে একটাই কল স্ক্রিন খোলা থাকবে।
 class ActiveCall {
@@ -32,12 +33,14 @@ class _IncomingCallPageState extends State<IncomingCallPage> {
   void initState() {
     super.initState();
     HapticFeedback.heavyImpact();
+    SoundService.startRing();
     _vibe = Timer.periodic(const Duration(milliseconds: 1300), (_) => HapticFeedback.vibrate());
     _watch = Timer.periodic(const Duration(milliseconds: 1500), (_) => _check());
   }
 
   @override
   void dispose() {
+    SoundService.stopCallSounds();
     _vibe?.cancel();
     _watch?.cancel();
     super.dispose();
@@ -262,10 +265,11 @@ class _CallPageState extends State<CallPage> {
       } else {
         final res = await Api.post('/api/calls/${widget.peerId}');
         callId = res['call_id'].toString();
+        await SoundService.startCalling();
         final offer = await pc!.createOffer({'offerToReceiveAudio': 1});
         await pc!.setLocalDescription(offer);
         await _sendEvent('offer', {'sdp': offer.sdp, 'type': offer.type});
-        _setStatus('রিং হচ্ছে...');
+        _setStatus(res['peer_online'] == true ? 'রিং হচ্ছে...' : 'কলিং...');
         ringTimeout = Timer(const Duration(seconds: 55), () {
           if (!connected) _finish('উত্তর দেয়নি', hangup: true);
         });
@@ -345,6 +349,7 @@ class _CallPageState extends State<CallPage> {
   void _onConnected() {
     if (connected || finished) return;
     connected = true;
+    SoundService.stopCallSounds();
     ringTimeout?.cancel();
     HapticFeedback.lightImpact();
     try {
@@ -371,6 +376,7 @@ class _CallPageState extends State<CallPage> {
   Future<void> _finish(String message, {bool hangup = false}) async {
     if (finished) return;
     finished = true;
+    SoundService.stopCallSounds();
     pollTimer?.cancel();
     clockTimer?.cancel();
     ringTimeout?.cancel();
