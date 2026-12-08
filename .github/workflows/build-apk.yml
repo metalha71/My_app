@@ -47,11 +47,43 @@ jobs:
         run: flutter pub get
       - name: Fix flutter_webrtc Android compile SDK
         run: |
-          PLUGIN_DIR=$(python3 -c 'import json, pathlib; d=json.load(open(".dart_tool/package_config.json")); p=next(x for x in d["packages"] if x["name"]=="flutter_webrtc"); print((pathlib.Path(".dart_tool") / p["rootUri"]).resolve())')
-          echo "flutter_webrtc source: $PLUGIN_DIR"
-          find "$PLUGIN_DIR/android" -maxdepth 2 -type f -print
-          find "$PLUGIN_DIR/android" -maxdepth 2 -type f \( -name "build.gradle" -o -name "build.gradle.kts" \) -exec sed -i -E 's/(compileSdkVersion[[:space:]]+)[0-9]+/\136/; s/(compileSdk[[:space:]]*=[[:space:]]*)[0-9]+/\136/' {} +
-          grep -R -nE 'compileSdk' "$PLUGIN_DIR/android"
+          python3 <<'PY'
+          import json
+          from pathlib import Path
+          from urllib.parse import urlparse, unquote
+
+          config = json.loads(Path(".dart_tool/package_config.json").read_text())
+          package = next(item for item in config["packages"] if item["name"] == "flutter_webrtc")
+          root_uri = package["rootUri"]
+
+          if root_uri.startswith("file:"):
+              plugin_dir = Path(unquote(urlparse(root_uri).path))
+          else:
+              plugin_dir = (Path(".dart_tool") / root_uri).resolve()
+
+          plugin_dir = plugin_dir.resolve()
+          android_dir = plugin_dir / "android"
+          print(f"flutter_webrtc source: {plugin_dir}")
+          if not android_dir.is_dir():
+              raise SystemExit(f"Android plugin directory not found: {android_dir}")
+
+          gradle_files = list(android_dir.rglob("build.gradle")) + list(android_dir.rglob("build.gradle.kts"))
+          if not gradle_files:
+              raise SystemExit(f"No Gradle build file found under {android_dir}")
+
+          for file in gradle_files:
+              source = file.read_text()
+              updated = source
+              import re
+              updated = re.sub(r"compileSdkVersion\\s+\\d+", "compileSdkVersion 36", updated)
+              updated = re.sub(r"compileSdkVersion\\s*=\\s*\\d+", "compileSdkVersion = 36", updated)
+              updated = re.sub(r"compileSdk\\s*=\\s*\\d+", "compileSdk = 36", updated)
+              if updated != source:
+                  file.write_text(updated)
+              print(f"--- {file}")
+              for line in updated.splitlines():
+                  if "compileSdk" in line:
+                      print(line)
       - name: Generate launcher icon
         run: dart run flutter_launcher_icons
       - name: Set Android app display name
