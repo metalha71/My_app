@@ -75,9 +75,9 @@ jobs:
               source = file.read_text()
               updated = source
               import re
-              updated = re.sub(r"compileSdkVersion\\s+\\d+", "compileSdkVersion 36", updated)
-              updated = re.sub(r"compileSdkVersion\\s*=\\s*\\d+", "compileSdkVersion = 36", updated)
-              updated = re.sub(r"compileSdk\\s*=\\s*\\d+", "compileSdk = 36", updated)
+              updated = re.sub(r"compileSdkVersion\s+\d+", "compileSdkVersion 36", updated)
+              updated = re.sub(r"compileSdkVersion\s*=\s*\d+", "compileSdkVersion = 36", updated)
+              updated = re.sub(r"compileSdk\s*=\s*\d+", "compileSdk = 36", updated)
               if updated != source:
                   file.write_text(updated)
               print(f"--- {file}")
