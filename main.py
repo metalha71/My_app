@@ -86,9 +86,12 @@ def init_db():
         con.execute("CREATE INDEX IF NOT EXISTS idx_device_tokens_user ON device_tokens(user_id)")
         con.execute("""CREATE TABLE IF NOT EXISTS notifications(
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
-            title TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL,
+            title TEXT NOT NULL, body TEXT NOT NULL, link TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL,
             read_at INTEGER NOT NULL DEFAULT 0)""")
         con.execute("CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id,id)")
+        notification_columns = {row["name"] for row in con.execute("PRAGMA table_info(notifications)").fetchall()}
+        if "link" not in notification_columns:
+            con.execute("ALTER TABLE notifications ADD COLUMN link TEXT NOT NULL DEFAULT ''")
         con.execute("""CREATE TABLE IF NOT EXISTS profiles(
             user_id INTEGER PRIMARY KEY, display_name TEXT NOT NULL DEFAULT '',
             bio TEXT NOT NULL DEFAULT '', avatar_url TEXT NOT NULL DEFAULT '',
@@ -312,6 +315,7 @@ class AdminPushBody(BaseModel):
 class AdminBroadcastBody(BaseModel):
     title: str
     body: str
+    link: str = ""
 
 
 class ChatMessage(BaseModel):
@@ -644,7 +648,7 @@ def get_notifications(limit: int = 100, authorization: Optional[str] = Header(de
     uid = current_user_id(authorization)
     limit = max(1, min(limit, 100))
     with db() as con:
-        rows = con.execute("""SELECT id,title,body,created_at,read_at FROM notifications
+        rows = con.execute("""SELECT id,title,body,link,created_at,read_at FROM notifications
             WHERE user_id=? ORDER BY id DESC LIMIT ?""", (uid, limit)).fetchall()
         unread = con.execute("SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read_at=0", (uid,)).fetchone()["n"]
     return {"notifications": [dict(r) for r in rows], "unread_count": unread}
@@ -696,14 +700,17 @@ def admin_send_notification(body: AdminPushBody, authorization: Optional[str] = 
 def admin_broadcast_notification(body: AdminBroadcastBody, authorization: Optional[str] = Header(default=None)):
     session_from_header(authorization, admin=True)
     title, message = body.title.strip()[:120], body.body.strip()[:500]
+    link = body.link.strip()[:2048]
     if not title or not message:
         raise HTTPException(400, "Title এবং message দিতে হবে।")
+    if link and not re.match(r"^https?://", link, re.IGNORECASE):
+        raise HTTPException(400, "Link অবশ্যই http:// অথবা https:// দিয়ে শুরু হতে হবে।")
     with db() as con:
         users = [r["id"] for r in con.execute("SELECT id FROM users WHERE banned=0").fetchall()]
         now = int(time.time())
-        con.executemany("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",
-                        [(uid, title, message, now) for uid in users])
-    result = send_push_to_users(users, title, message, {"type": "admin_broadcast"}, "fairy_notification")
+        con.executemany("INSERT INTO notifications(user_id,title,body,link,created_at) VALUES(?,?,?,?,?)",
+                        [(uid, title, message, link, now) for uid in users])
+    result = send_push_to_users(users, title, message, {"type": "admin_broadcast", "link": link}, "fairy_notification")
     return {"status": "ok", "recipients": len(users), "stored": len(users),
             "push_ready": result.get("reason") != "firebase_not_ready",
             "push_reason": result.get("reason", ""), **result}
