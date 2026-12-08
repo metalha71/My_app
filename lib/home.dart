@@ -147,7 +147,7 @@ class _NavBar extends StatelessWidget {
                 Expanded(
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTap: () => onChanged(i),
+                    onTap: () { SoundService.playClick(); onChanged(i); },
                     child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                       Stack(clipBehavior: Clip.none, children: [
                         Icon(items[i][0] as IconData,
