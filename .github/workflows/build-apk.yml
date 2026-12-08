@@ -43,6 +43,8 @@ jobs:
           grep -q 'android.permission.RECORD_AUDIO' android/app/src/main/AndroidManifest.xml || sed -i '/<manifest/a\\    <uses-permission android:name="android.permission.RECORD_AUDIO" />' android/app/src/main/AndroidManifest.xml
           grep -q 'android.permission.POST_NOTIFICATIONS' android/app/src/main/AndroidManifest.xml || sed -i '/<manifest/a\\    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />' android/app/src/main/AndroidManifest.xml
           grep -q 'android.permission.VIBRATE' android/app/src/main/AndroidManifest.xml || sed -i '/<manifest/a\\    <uses-permission android:name="android.permission.VIBRATE" />' android/app/src/main/AndroidManifest.xml
+      - name: Generate original app and call sounds
+        run: python3 tool/generate_sounds.py
       - name: Install packages
         run: flutter pub get
       - name: Fix flutter_webrtc Android compile SDK
