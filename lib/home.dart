@@ -6,9 +6,12 @@ import 'chat_page.dart';
 import 'glass.dart';
 import 'profile.dart';
 import 'push.dart';
+import 'notifications_page.dart';
+import 'sound_service.dart';
 import 'util.dart';
 
 final ValueNotifier<int> totalUnread = ValueNotifier<int>(0);
+final ValueNotifier<int> unreadNotifications = ValueNotifier<int>(0);
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -19,6 +22,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int tab = 0;
   Timer? _callPoll;
+  Timer? _notificationPoll;
   String _lastShownCall = '';
   bool _foreground = true;
 
@@ -27,6 +31,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     setupPushNotifications();
+    SoundService.loadSettings();
+    _loadNotificationCount();
+    _notificationPoll = Timer.periodic(const Duration(seconds: 20), (_) => _loadNotificationCount());
     _callPoll = Timer.periodic(const Duration(seconds: 3), (_) => _checkIncoming());
   }
 
@@ -40,7 +47,20 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _callPoll?.cancel();
+    _notificationPoll?.cancel();
     super.dispose();
+  }
+
+  Future<void> _loadNotificationCount() async {
+    try {
+      final r = await Api.get('/api/notifications');
+      unreadNotifications.value = asInt(r['unread_count']);
+    } catch (_) {}
+  }
+
+  Future<void> _openNotifications() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const NotificationsPage()));
+    _loadNotificationCount();
   }
 
   Future<void> _checkIncoming() async {
@@ -260,6 +280,14 @@ class _ChatsTabState extends State<ChatsTab> {
             const Expanded(
               child: Text('FAIRY TAIL', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: 2.5)),
             ),
+            ValueListenableBuilder<int>(
+              valueListenable: unreadNotifications,
+              builder: (_, count, __) => Stack(clipBehavior: Clip.none, children: [
+                GlassIconButton(icon: Icons.notifications_rounded, onTap: _openNotifications, size: 40, tooltip: 'নোটিফিকেশন'),
+                if (count > 0) Positioned(right: -3, top: -4, child: UnreadBadge(count)),
+              ]),
+            ),
+            const SizedBox(width: 8),
             GlassIconButton(icon: Icons.refresh_rounded, onTap: load, size: 40),
           ]),
           const SizedBox(height: 16),
