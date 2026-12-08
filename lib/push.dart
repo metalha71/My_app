@@ -64,7 +64,7 @@ Future<void> setupPushNotifications() async {
         message.hashCode,
         title,
         body,
-        const NotificationDetails(
+        NotificationDetails(
           android: AndroidNotificationDetails(
             channelId,
             'FAIRY TAIL Notifications',
