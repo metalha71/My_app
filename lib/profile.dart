@@ -4,6 +4,7 @@ import 'api.dart';
 import 'glass.dart';
 import 'main.dart';
 import 'push.dart';
+import 'sound_service.dart';
 import 'util.dart';
 
 class ProfileTab extends StatefulWidget {
@@ -16,11 +17,18 @@ class _ProfileTabState extends State<ProfileTab> {
   Map<String, dynamic> p = {};
   bool loading = true;
   bool uploading = false;
+  bool clickSound = true;
 
   @override
   void initState() {
     super.initState();
     load();
+    _loadSound();
+  }
+
+  Future<void> _loadSound() async {
+    await SoundService.loadSettings();
+    if (mounted) setState(() => clickSound = SoundService.clickEnabled);
   }
 
   Future<void> load() async {
@@ -150,6 +158,15 @@ class _ProfileTabState extends State<ProfileTab> {
           radius: 26,
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Column(children: [
+            SwitchListTile(
+              secondary: const Icon(Icons.touch_app_rounded, color: AppColors.mint),
+              title: const Text('ক্লিক সাউন্ড'),
+              subtitle: const Text('বাটনে চাপ দিলে ছোট সাউন্ড বাজবে', style: TextStyle(fontSize: 12, color: AppColors.muted)),
+              value: clickSound,
+              activeColor: AppColors.mint,
+              onChanged: (v) async { setState(() => clickSound = v); await SoundService.setClickEnabled(v); },
+            ),
+            Divider(color: alpha(Colors.white, .1), height: 1),
             ListTile(
               leading: const Icon(Icons.notifications_active_rounded, color: AppColors.mint),
               title: const Text('নোটিফিকেশন টেস্ট'),
@@ -171,7 +188,7 @@ class _ProfileTabState extends State<ProfileTab> {
           ]),
         ),
         const SizedBox(height: 20),
-        const Center(child: Text('FAIRY TAIL • v2.0', style: TextStyle(color: Colors.white30, fontSize: 10, letterSpacing: 2))),
+        const Center(child: Text('FAIRY TAIL • v2.1', style: TextStyle(color: Colors.white30, fontSize: 10, letterSpacing: 2))),
       ],
     );
   }
