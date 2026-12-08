@@ -498,7 +498,7 @@ ADMIN_BROADCAST_JS = r"""
         var response = await fetch('/api/admin/notifications/broadcast', {method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+lj.access_token},body:JSON.stringify({title:title,body:body})});
         var result = await response.json();
         if (!response.ok) throw new Error(result.detail || 'মেসেজ পাঠানো যায়নি');
-        $('status').textContent = 'সেভ: ' + result.stored + ' জন • Push সফল: ' + result.sent + ' • ব্যর্থ: ' + result.failed;
+        $('status').textContent = 'সেভ: ' + result.stored + ' জন • Push সফল: ' + result.sent + ' • ব্যর্থ: ' + result.failed + (result.push_ready ? '' : ' • Firebase সেটআপ নেই');
         $('body').value = '';
       } catch (e) { $('status').textContent = 'সমস্যা: ' + e.message; }
       finally { $('send').disabled = false; $('send').textContent = 'সবাইকে পাঠাও'; }
@@ -704,7 +704,9 @@ def admin_broadcast_notification(body: AdminBroadcastBody, authorization: Option
         con.executemany("INSERT INTO notifications(user_id,title,body,created_at) VALUES(?,?,?,?)",
                         [(uid, title, message, now) for uid in users])
     result = send_push_to_users(users, title, message, {"type": "admin_broadcast"}, "fairy_notification")
-    return {"status": "ok", "recipients": len(users), "stored": len(users), **result}
+    return {"status": "ok", "recipients": len(users), "stored": len(users),
+            "push_ready": result.get("reason") != "firebase_not_ready",
+            "push_reason": result.get("reason", ""), **result}
 
 
 @app.post("/api/admin/login")
