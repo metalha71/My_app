@@ -47,10 +47,11 @@ jobs:
         run: flutter pub get
       - name: Fix flutter_webrtc Android compile SDK
         run: |
-          PLUGIN_GRADLE=$(find "$HOME/.pub-cache" -path '*/flutter_webrtc-*/android/build.gradle' -o -path '*/flutter_webrtc-*/android/build.gradle.kts' | head -n 1)
-          test -n "$PLUGIN_GRADLE"
-          sed -i -E 's/(compileSdkVersion[[:space:]]+)[0-9]+/\136/; s/(compileSdk[[:space:]]*=[[:space:]]*)[0-9]+/\136/' "$PLUGIN_GRADLE"
-          grep -nE 'compileSdk' "$PLUGIN_GRADLE"
+          PLUGIN_DIR=$(python3 -c 'import json, pathlib; d=json.load(open(".dart_tool/package_config.json")); p=next(x for x in d["packages"] if x["name"]=="flutter_webrtc"); print((pathlib.Path(".dart_tool") / p["rootUri"]).resolve())')
+          echo "flutter_webrtc source: $PLUGIN_DIR"
+          find "$PLUGIN_DIR/android" -maxdepth 2 -type f -print
+          find "$PLUGIN_DIR/android" -maxdepth 2 -type f \( -name "build.gradle" -o -name "build.gradle.kts" \) -exec sed -i -E 's/(compileSdkVersion[[:space:]]+)[0-9]+/\136/; s/(compileSdk[[:space:]]*=[[:space:]]*)[0-9]+/\136/' {} +
+          grep -R -nE 'compileSdk' "$PLUGIN_DIR/android"
       - name: Generate launcher icon
         run: dart run flutter_launcher_icons
       - name: Set Android app display name
