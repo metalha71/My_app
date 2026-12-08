@@ -210,6 +210,14 @@ class _ChatsTabState extends State<ChatsTab> {
     super.dispose();
   }
 
+  Future<void> _openNotifications() async {
+    await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const NotificationsPage()));
+    try {
+      final r = await Api.get('/api/notifications');
+      unreadNotifications.value = asInt(r['unread_count']);
+    } catch (_) {}
+  }
+
   Future<void> load() async {
     try {
       final r = await Api.get('/api/chats');
