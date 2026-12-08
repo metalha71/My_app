@@ -1365,9 +1365,10 @@ def start_voice_call(peer_id: int, background: BackgroundTasks,
         raise HTTPException(400, "নিজেকে কল করা যাবে না।")
     now = int(time.time())
     with db() as con:
-        peer = con.execute("SELECT id FROM users WHERE id=? AND banned=0", (peer_id,)).fetchone()
+        peer = con.execute("SELECT id,last_seen FROM users WHERE id=? AND banned=0", (peer_id,)).fetchone()
         if not peer:
             raise HTTPException(404, "ইউজার পাওয়া যায়নি।")
+        peer_online = is_online(peer["last_seen"])
         expire_calls(con, now)
         busy = con.execute("""SELECT id FROM calls WHERE status IN ('ringing','accepted')
             AND (caller_id=? OR callee_id=?) LIMIT 1""", (peer_id, peer_id)).fetchone()
@@ -1384,7 +1385,7 @@ def start_voice_call(peer_id: int, background: BackgroundTasks,
     background.add_task(send_push_to_users, [peer_id], "ইনকামিং ভয়েস কল",
                         f"{user_name(me_row)} তোমাকে কল করছে।",
                         {"type": "incoming_call", "call_id": call_id, "caller_id": uid}, "fairy_ring")
-    return {"status": "ok", "call_id": call_id, "call_status": "ringing"}
+    return {"status": "ok", "call_id": call_id, "call_status": "ringing", "peer_online": peer_online}
 
 
 @app.get("/api/calls/incoming")
