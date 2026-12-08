@@ -486,24 +486,25 @@ ADMIN_BROADCAST_JS = r"""
       '<div style="color:#aebbdc;font-size:12px;margin-bottom:12px">সব অ্যাপ ব্যবহারকারীর ফোনে নোটিফিকেশন পাঠাও</div>' +
       '<input id="ft-bpass" type="password" autocomplete="current-password" placeholder="Admin password" style="box-sizing:border-box;width:100%;padding:11px;border-radius:11px;border:1px solid #52618c;background:#111c40;color:white;margin-bottom:8px">' +
       '<input id="ft-btitle" maxlength="120" placeholder="নোটিফিকেশন Title" value="FAIRY TAIL" style="box-sizing:border-box;width:100%;padding:11px;border-radius:11px;border:1px solid #52618c;background:#111c40;color:white;margin-bottom:8px">' +
-      '<textarea id="ft-bbody" maxlength="500" rows="3" placeholder="সবার জন্য মেসেজ লিখো..." style="box-sizing:border-box;width:100%;padding:11px;border-radius:11px;border:1px solid #52618c;background:#111c40;color:white;resize:vertical;margin-bottom:10px"></textarea>' +
+      '<textarea id="ft-bbody" maxlength="500" rows="3" placeholder="সবার জন্য মেসেজ লিখো..." style="box-sizing:border-box;width:100%;padding:11px;border-radius:11px;border:1px solid #52618c;background:#111c40;color:white;resize:vertical;margin-bottom:8px"></textarea>' +
+      '<input id="ft-blink" type="url" maxlength="2048" placeholder="Check Here লিংক (ঐচ্ছিক)" style="box-sizing:border-box;width:100%;padding:11px;border-radius:11px;border:1px solid #52618c;background:#111c40;color:white;margin-bottom:10px">' +
       '<button id="ft-bsend" style="width:100%;padding:12px;border:0;border-radius:12px;background:linear-gradient(90deg,#27dca5,#568dff);color:#06152b;font-weight:900">সবাইকে পাঠাও</button>' +
       '<div id="ft-bstatus" aria-live="polite" style="font-size:12px;color:#b7c4e6;margin-top:9px"></div>';
     document.body.appendChild(panel);
     var $ = function(id) { return panel.querySelector('#ft-b' + id); };
     $('send').addEventListener('click', async function() {
-      var pass = $('pass').value, title = $('title').value.trim(), body = $('body').value.trim();
+      var pass = $('pass').value, title = $('title').value.trim(), body = $('body').value.trim(), link = $('link').value.trim();
       if (!pass || !title || !body) { $('status').textContent = 'Password, Title ও Message পূরণ করো।'; return; }
       $('send').disabled = true; $('send').textContent = 'পাঠানো হচ্ছে...';
       try {
         var login = await fetch('/api/admin/login', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pass})});
         var lj = await login.json();
         if (!login.ok) throw new Error(lj.detail || 'Admin login failed');
-        var response = await fetch('/api/admin/notifications/broadcast', {method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+lj.access_token},body:JSON.stringify({title:title,body:body})});
+        var response = await fetch('/api/admin/notifications/broadcast', {method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+lj.access_token},body:JSON.stringify({title:title,body:body,link:link})});
         var result = await response.json();
         if (!response.ok) throw new Error(result.detail || 'মেসেজ পাঠানো যায়নি');
         $('status').textContent = 'সেভ: ' + result.stored + ' জন • Push সফল: ' + result.sent + ' • ব্যর্থ: ' + result.failed + (result.push_ready ? '' : ' • Firebase সেটআপ নেই');
-        $('body').value = '';
+        $('body').value = ''; $('link').value = '';
       } catch (e) { $('status').textContent = 'সমস্যা: ' + e.message; }
       finally { $('send').disabled = false; $('send').textContent = 'সবাইকে পাঠাও'; }
     });
