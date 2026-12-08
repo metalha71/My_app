@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'api.dart';
+import 'sound_service.dart';
 
 Color alpha(Color c, double o) => c.withAlpha((o.clamp(0.0, 1.0) * 255).round());
 
@@ -128,7 +129,7 @@ class Glass extends StatelessWidget {
       ),
     );
     if (onTap != null || onLongPress != null) {
-      surface = GestureDetector(behavior: HitTestBehavior.opaque, onTap: onTap, onLongPress: onLongPress, child: surface);
+      surface = GestureDetector(behavior: HitTestBehavior.opaque, onTap: onTap == null ? null : () { SoundService.playClick(); onTap!(); }, onLongPress: onLongPress, child: surface);
     }
     return surface;
   }
@@ -172,7 +173,7 @@ class GlassButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final enabled = onPressed != null && !busy;
     return GestureDetector(
-      onTap: enabled ? onPressed : null,
+      onTap: enabled ? () { SoundService.playClick(); onPressed!(); } : null,
       child: AnimatedOpacity(
         duration: const Duration(milliseconds: 180),
         opacity: enabled ? 1 : .6,
