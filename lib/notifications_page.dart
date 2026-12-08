@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'api.dart';
 import 'glass.dart';
 import 'util.dart';
@@ -70,6 +71,33 @@ class _NotificationsPageState extends State<NotificationsPage> {
                           Text((n['title'] ?? 'FAIRY TAIL').toString(), style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
                           const SizedBox(height: 5),
                           Text((n['body'] ?? '').toString(), style: const TextStyle(color: AppColors.muted, height: 1.4)),
+                          if ((n['link'] ?? '').toString().trim().isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton.icon(
+                                onPressed: () async {
+                                  final uri = Uri.tryParse((n['link'] ?? '').toString().trim());
+                                  if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
+                                    if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('লিংকটি সঠিক নয়।')));
+                                    return;
+                                  }
+                                  final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+                                  if (!opened && context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('লিংক খোলা যায়নি।')));
+                                  }
+                                },
+                                icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                                label: const Text('Check Here', style: TextStyle(fontWeight: FontWeight.w800)),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppColors.mint,
+                                  foregroundColor: const Color(0xFF07152D),
+                                  minimumSize: const Size.fromHeight(46),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                                ),
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 8),
                           Text(listTime(asInt(n['created_at'])), style: const TextStyle(color: Colors.white38, fontSize: 11)),
                         ])),
