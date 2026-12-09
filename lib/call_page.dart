@@ -19,7 +19,7 @@ Future<void> openCall(BuildContext context, {required int peerId, required Strin
   try {
     await Navigator.of(context).push(PageRouteBuilder<void>(
       opaque: false,
-      barrierColor: Colors.transparent,
+      barrierColor: null,
       pageBuilder: (_, __, ___) => CallPage(peerId: peerId, peerName: peerName, avatarUrl: avatarUrl, incoming: false, kind: kind),
     ));
   } finally {
@@ -87,7 +87,7 @@ class _IncomingCallPageState extends State<IncomingCallPage> {
     Sfx.stopRing();
     Navigator.of(context).pushReplacement(PageRouteBuilder<void>(
       opaque: false,
-      barrierColor: Colors.transparent,
+      barrierColor: null,
       pageBuilder: (_, __, ___) => CallPage(peerId: widget.peerId, peerName: widget.peerName, avatarUrl: widget.avatarUrl, incoming: true, callId: widget.callId, kind: widget.kind),
     ));
   }
@@ -460,6 +460,7 @@ class _CallPageState extends State<CallPage> {
     _setStatus('কানেক্টেড');
     Native.updateCallNotification(widget.peerName, 'কলে আছো · ${durText(seconds)}');
     if (wasConnected) return;
+    _showControls();
     Sfx.stopRing();
     Sfx.callConnect();
     try {
@@ -479,10 +480,10 @@ class _CallPageState extends State<CallPage> {
     _setStatus('রিকানেক্ট হচ্ছে...');
     Native.updateCallNotification(widget.peerName, 'রিকানেক্ট হচ্ছে...');
     reconnectTimer ??= Timer(const Duration(seconds: 60), () {
-      if (!finished && !connected) _finish('নেটওয়ার্ক পাওয়া যায়নি', hangup: true);
+      if (!finished && networkLevel < 4) _finish('নেটওয়ার্ক পাওয়া যায়নি', hangup: true);
     });
     reconnectAttemptTimer ??= Timer.periodic(const Duration(seconds: 5), (_) async {
-      if (finished || connected) return;
+      if (finished || networkLevel >= 4) return;
       final peer = pc;
       if (peer == null) return;
       try {
