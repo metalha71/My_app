@@ -30,7 +30,7 @@ if "supportsPictureInPicture" not in m:
 
 # foreground service that keeps the microphone alive when the app is minimised
 if ".CallService" not in m:
-    svc = '        <service android:name=".CallService" android:exported="false" android:foregroundServiceType="microphone|mediaProjection" />\n    '
+    svc = '        <service android:name=".CallService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="microphone|mediaProjection" />\n    '
     m = m.replace("</application>", svc + "</application>", 1)
 
 open(MANIFEST, "w", encoding="utf-8").write(m)
@@ -79,6 +79,18 @@ class MainActivity : FlutterActivity() {
                 "stopCallService" -> {
                     try { stopService(Intent(this, CallService::class.java)) } catch (e: Exception) {}
                     result.success(true)
+                }
+                "updateCallNotification" -> {
+                    try {
+                        val i = Intent(this, CallService::class.java)
+                        i.putExtra("title", call.argument<String>("title") ?: "FAIRY TAIL")
+                        i.putExtra("text", call.argument<String>("text") ?: "")
+                        i.putExtra("mediaProjection", false)
+                        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
                 }
                 "setCallActive" -> {
                     callActive = call.argument<Boolean>("active") ?: false
@@ -170,7 +182,7 @@ class CallService : Service() {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "fairytail:call").apply { acquire(4 * 60 * 60 * 1000L) }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onDestroy() {
