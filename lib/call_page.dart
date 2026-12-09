@@ -17,9 +17,10 @@ Future<void> openCall(BuildContext context, {required int peerId, required Strin
   if (ActiveCall.busy) return;
   ActiveCall.busy = true;
   try {
-    await Navigator.of(context).push(MaterialPageRoute(
-      fullscreenDialog: true,
-      builder: (_) => CallPage(peerId: peerId, peerName: peerName, avatarUrl: avatarUrl, incoming: false, kind: kind),
+    await Navigator.of(context).push(PageRouteBuilder<void>(
+      opaque: false,
+      barrierColor: Colors.transparent,
+      pageBuilder: (_, __, ___) => CallPage(peerId: peerId, peerName: peerName, avatarUrl: avatarUrl, incoming: false, kind: kind),
     ));
   } finally {
     ActiveCall.busy = false;
@@ -84,9 +85,10 @@ class _IncomingCallPageState extends State<IncomingCallPage> {
   void _accept() {
     _done = true;
     Sfx.stopRing();
-    Navigator.of(context).pushReplacement(MaterialPageRoute(
-      fullscreenDialog: true,
-      builder: (_) => CallPage(peerId: widget.peerId, peerName: widget.peerName, avatarUrl: widget.avatarUrl, incoming: true, callId: widget.callId, kind: widget.kind),
+    Navigator.of(context).pushReplacement(PageRouteBuilder<void>(
+      opaque: false,
+      barrierColor: Colors.transparent,
+      pageBuilder: (_, __, ___) => CallPage(peerId: widget.peerId, peerName: widget.peerName, avatarUrl: widget.avatarUrl, incoming: true, callId: widget.callId, kind: widget.kind),
     ));
   }
 
@@ -221,6 +223,12 @@ class _CallPageState extends State<CallPage> {
   Timer? pollTimer;
   Timer? clockTimer;
   Timer? ringTimeout;
+  Timer? reconnectTimer;
+  Timer? reconnectAttemptTimer;
+  Timer? controlsTimer;
+  bool controlsVisible = true;
+  bool minimized = false;
+  int networkLevel = 0;
   bool remoteSet = false;
   bool polling = false;
   bool finished = false;
@@ -240,6 +248,7 @@ class _CallPageState extends State<CallPage> {
   void initState() {
     super.initState();
     _boot();
+    _showControls();
   }
 
   Future<void> _boot() async {
@@ -255,6 +264,9 @@ class _CallPageState extends State<CallPage> {
     pollTimer?.cancel();
     clockTimer?.cancel();
     ringTimeout?.cancel();
+    reconnectTimer?.cancel();
+    reconnectAttemptTimer?.cancel();
+    controlsTimer?.cancel();
     Sfx.stopRing();
     _cleanup();
     try {
@@ -298,9 +310,17 @@ class _CallPageState extends State<CallPage> {
       };
       pc!.onIceConnectionState = (RTCIceConnectionState s) {
         if (s == RTCIceConnectionState.RTCIceConnectionStateConnected || s == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+          if (mounted) setState(() => networkLevel = 4);
           _onConnected();
-        } else if (s == RTCIceConnectionState.RTCIceConnectionStateFailed) {
-          _finish('কানেকশন ফেইল হয়েছে', hangup: true);
+        } else if (s == RTCIceConnectionState.RTCIceConnectionStateChecking) {
+          if (mounted) setState(() => networkLevel = 2);
+          if (connected) _beginReconnect();
+        } else if (s == RTCIceConnectionState.RTCIceConnectionStateDisconnected ||
+            s == RTCIceConnectionState.RTCIceConnectionStateFailed) {
+          if (mounted) setState(() => networkLevel = s == RTCIceConnectionState.RTCIceConnectionStateFailed ? 0 : 1);
+          _beginReconnect();
+        } else if (s == RTCIceConnectionState.RTCIceConnectionStateNew) {
+          if (mounted) setState(() => networkLevel = 1);
         }
       };
       pc!.onTrack = (RTCTrackEvent e) {
@@ -328,6 +348,7 @@ class _CallPageState extends State<CallPage> {
         await pc!.setLocalDescription(offer);
         await _sendEvent('offer', {'sdp': offer.sdp, 'type': offer.type});
         _setStatus('রিং হচ্ছে...');
+        Native.updateCallNotification(widget.peerName, 'রিং হচ্ছে...');
         Sfx.playRingback();
         ringTimeout = Timer(const Duration(seconds: 55), () {
           if (!connected) _finish('উত্তর দেয়নি', hangup: true);
@@ -359,6 +380,7 @@ class _CallPageState extends State<CallPage> {
         _finish(connected ? 'কল শেষ' : 'কল শেষ হয়েছে');
       } else if (st == 'accepted' && !connected && !widget.incoming) {
         _setStatus('কানেক্ট হচ্ছে...');
+        Native.updateCallNotification(widget.peerName, 'কানেক্ট হচ্ছে...');
       }
     } catch (_) {
     } finally {
@@ -428,19 +450,63 @@ class _CallPageState extends State<CallPage> {
   }
 
   void _onConnected() {
-    if (connected || finished) return;
+    if (finished) return;
+    reconnectTimer?.cancel();
+    reconnectAttemptTimer?.cancel();
+    final wasConnected = connected;
     connected = true;
     ringTimeout?.cancel();
+    if (mounted) setState(() => networkLevel = 4);
+    _setStatus('কানেক্টেড');
+    Native.updateCallNotification(widget.peerName, 'কলে আছো · ${durText(seconds)}');
+    if (wasConnected) return;
     Sfx.stopRing();
     Sfx.callConnect();
     try {
       Helper.setSpeakerphoneOn(speaker);
     } catch (_) {}
     clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => seconds++);
+      if (mounted) {
+        setState(() => seconds++);
+        Native.updateCallNotification(widget.peerName, 'কলে আছো · ${durText(seconds)}');
+      }
     });
-    _setStatus('কানেক্টেড');
     _sendState();
+  }
+
+  void _beginReconnect() {
+    if (finished) return;
+    _setStatus('রিকানেক্ট হচ্ছে...');
+    Native.updateCallNotification(widget.peerName, 'রিকানেক্ট হচ্ছে...');
+    reconnectTimer ??= Timer(const Duration(seconds: 60), () {
+      if (!finished && !connected) _finish('নেটওয়ার্ক পাওয়া যায়নি', hangup: true);
+    });
+    reconnectAttemptTimer ??= Timer.periodic(const Duration(seconds: 5), (_) async {
+      if (finished || connected) return;
+      final peer = pc;
+      if (peer == null) return;
+      try {
+        final offer = await peer.createOffer({'offerToReceiveAudio': 1, 'offerToReceiveVideo': 1, 'iceRestart': true});
+        await peer.setLocalDescription(offer);
+        await _sendEvent('offer', {'sdp': offer.sdp, 'type': offer.type});
+      } catch (e) {
+        debugPrint('ICE reconnect attempt failed: $e');
+      }
+    });
+  }
+
+  void _showControls() {
+    controlsTimer?.cancel();
+    if (mounted && !controlsVisible) setState(() => controlsVisible = true);
+    controlsTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && connected && !minimized) setState(() => controlsVisible = false);
+    });
+  }
+
+  void _restoreCall() {
+    if (!mounted) return;
+    setState(() => minimized = false);
+    _showControls();
   }
 
   // ---- camera / screen share
@@ -572,8 +638,9 @@ class _CallPageState extends State<CallPage> {
   }
 
   Future<void> _minimize() async {
-    final ok = await Native.enterPip();
-    if (!ok && mounted) toast(context, 'Home বাটন চাপলেও কল চলতে থাকবে।');
+    if (!mounted) return;
+    setState(() => minimized = true);
+    controlsTimer?.cancel();
   }
 
   Future<void> _cleanup() async {
@@ -597,6 +664,9 @@ class _CallPageState extends State<CallPage> {
     pollTimer?.cancel();
     clockTimer?.cancel();
     ringTimeout?.cancel();
+    reconnectTimer?.cancel();
+    reconnectAttemptTimer?.cancel();
+    controlsTimer?.cancel();
     Sfx.stopRing();
     if (connected) Sfx.callEnd();
     if (hangup && callId != null) {
@@ -624,12 +694,44 @@ class _CallPageState extends State<CallPage> {
         if (!didPop) _minimize();
       },
       child: Scaffold(
+        backgroundColor: Colors.transparent,
         body: ValueListenableBuilder<bool>(
           valueListenable: Native.inPip,
-          builder: (context, pip, _) => pip ? _pipView(p) : _fullView(p),
+          builder: (context, pip, _) => pip
+              ? _pipView(p)
+              : minimized
+                  ? _miniBubble(p)
+                  : Listener(onPointerDown: (_) => _showControls(), child: _fullView(p)),
         ),
       ),
     );
+  }
+
+  Widget _miniBubble(Pal p) {
+    return Stack(children: [
+      Positioned(
+        top: MediaQuery.of(context).padding.top + 10,
+        right: 12,
+        child: GestureDetector(
+          onTap: _restoreCall,
+          child: Glass(
+            radius: 28,
+            blur: 28,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Avatar(url: widget.avatarUrl, name: widget.peerName, radius: 18),
+              const SizedBox(width: 9),
+              Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(widget.peerName, style: TextStyle(color: p.text, fontSize: 12, fontWeight: FontWeight.w700)),
+                Text(connected ? durText(seconds) : status, style: TextStyle(color: p.success, fontSize: 11)),
+              ]),
+              const SizedBox(width: 8),
+              Icon(Icons.open_in_full_rounded, size: 16, color: p.text),
+            ]),
+          ),
+        ),
+      ),
+    ]);
   }
 
   Widget _pipView(Pal p) {
@@ -705,7 +807,16 @@ class _CallPageState extends State<CallPage> {
                 ),
             ]),
           ),
-          _controls(p),
+          AnimatedSlide(
+            offset: controlsVisible ? Offset.zero : const Offset(0, 1.15),
+            duration: const Duration(milliseconds: 420),
+            curve: Curves.easeInOutCubic,
+            child: AnimatedOpacity(
+              opacity: controlsVisible ? 1 : 0,
+              duration: const Duration(milliseconds: 260),
+              child: IgnorePointer(ignoring: !controlsVisible, child: _controls(p)),
+            ),
+          ),
         ]),
       ),
     ]);
@@ -730,6 +841,8 @@ class _CallPageState extends State<CallPage> {
             ]),
           ),
         const Spacer(),
+        if (connected) _NetworkBars(level: networkLevel, color: c),
+        const SizedBox(width: 8),
         if (camOn) IconBtn(icon: Icons.cameraswitch_rounded, onTap: _flipCamera, tint: overVideo ? Colors.black : null) else const SizedBox(width: 48),
       ]),
     );
@@ -750,6 +863,30 @@ class _CallPageState extends State<CallPage> {
           _CallBtn(icon: Icons.call_end_rounded, label: 'শেষ', color: p.danger, size: 58, onTap: () => _finish('কল শেষ', hangup: true)),
         ]),
       ),
+    );
+  }
+}
+
+
+class _NetworkBars extends StatelessWidget {
+  final int level;
+  final Color color;
+  const _NetworkBars({required this.level, required this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: List.generate(4, (i) => Container(
+        width: 4,
+        height: 6.0 + (i * 3.5),
+        margin: const EdgeInsets.symmetric(horizontal: 1),
+        decoration: BoxDecoration(
+          color: i < level ? color : color.withOpacity(.22),
+          borderRadius: BorderRadius.circular(3),
+        ),
+      )),
     );
   }
 }
