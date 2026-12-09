@@ -106,6 +106,9 @@ jobs:
                       elif re.search(r"\bcompileSdk\s*=", line):
                           indent = re.match(r"\s*", line).group(0)
                           lines[i] = indent + "compileSdk = 36"
+                      elif re.search(r"\bcompileSdk\s+\d+", line):
+                          indent = re.match(r"\s*", line).group(0)
+                          lines[i] = indent + "compileSdk 36"
                   updated = "\n".join(lines) + ("\n" if source.endswith("\n") else "")
                   if updated == source and ("compileSdkVersion" not in source and "compileSdk" not in source):
                       match = re.search(r"(?m)^(\s*)android\s*\{", source)
