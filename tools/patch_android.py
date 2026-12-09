@@ -33,6 +33,17 @@ if ".CallService" not in m:
     svc = '        <service android:name=".CallService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="microphone|mediaProjection" />\n    '
     m = m.replace("</application>", svc + "</application>", 1)
 
+# Keep the Flutter engine cached while the Activity is removed from Recents.
+app_match = re.search(r"<application\\b[^>]*>", m, re.S)
+if not app_match:
+    sys.exit("application declaration not found in manifest")
+app_tag = app_match.group(0)
+if re.search(r"android:name=", app_tag):
+    app_tag = re.sub(r'android:name="[^"]+"', 'android:name=".CallApplication"', app_tag, count=1)
+else:
+    app_tag = app_tag[:-1] + ' android:name=".CallApplication">'
+m = m[:app_match.start()] + app_tag + m[app_match.end():]
+
 open(MANIFEST, "w", encoding="utf-8").write(m)
 
 # Kotlin sources
@@ -46,15 +57,20 @@ folder = os.path.dirname(main_path)
 MAIN_KT = '''package PKG
 
 import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.util.Rational
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    override fun provideFlutterEngine(context: Context): FlutterEngine? {
+        return FlutterEngineCache.getInstance().get("fairy_tail_engine")
+    }
     private var channel: MethodChannel? = null
     private var callActive = false
 
@@ -193,6 +209,24 @@ class CallService : Service() {
 }
 '''.replace("PKG", pkg)
 
+APPLICATION_KT = '''package PKG
+
+import android.app.Application
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.FlutterEngineCache
+import io.flutter.embedding.engine.dart.DartExecutor
+
+class CallApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        val engine = FlutterEngine(this)
+        FlutterEngineCache.getInstance().put("fairy_tail_engine", engine)
+        engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
+    }
+}
+'''.replace("PKG", pkg)
+
 open(main_path, "w", encoding="utf-8").write(MAIN_KT)
 open(os.path.join(folder, "CallService.kt"), "w", encoding="utf-8").write(SERVICE_KT)
-print("patched manifest + wrote Kotlin for package", pkg)
+open(os.path.join(folder, "CallApplication.kt"), "w", encoding="utf-8").write(APPLICATION_KT)
+print("patched manifest + wrote cached Flutter engine, Activity and call service for package", pkg)
