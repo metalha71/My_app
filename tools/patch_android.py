@@ -86,7 +86,7 @@ class MainActivity : FlutterActivity() {
                         i.putExtra("title", call.argument<String>("title") ?: "FAIRY TAIL")
                         i.putExtra("text", call.argument<String>("text") ?: "")
                         i.putExtra("mediaProjection", false)
-                        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
+                        startService(i)
                         result.success(true)
                     } catch (e: Exception) {
                         result.success(false)
