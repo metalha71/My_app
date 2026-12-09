@@ -87,6 +87,9 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
             media_url TEXT NOT NULL DEFAULT '', caption TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
         )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS presence(
+            user_id INTEGER PRIMARY KEY, last_seen INTEGER NOT NULL
+        )""")
         con.execute("""CREATE TABLE IF NOT EXISTS calls(
             id TEXT PRIMARY KEY, caller_id INTEGER NOT NULL, callee_id INTEGER NOT NULL,
             status TEXT NOT NULL DEFAULT 'ringing', created_at INTEGER NOT NULL,
@@ -603,6 +606,16 @@ async def upload_voice_message(file: UploadFile = File(...),
     return {"status": "ok", "media_url": f"/media/{filename}",
             "media_type": "voice", "size": len(data)}
 
+@app.post("/api/presence/heartbeat")
+def presence_heartbeat(authorization: Optional[str]=Header(default=None)):
+    uid = current_user_id(authorization)
+    now = int(time.time())
+    with db() as con:
+        con.execute("""INSERT INTO presence(user_id,last_seen) VALUES(?,?)
+            ON CONFLICT(user_id) DO UPDATE SET last_seen=excluded.last_seen""", (uid, now))
+    return {"status": "ok", "last_seen": now}
+
+
 # Call signaling API. The mobile app must exchange WebRTC offer/answer/ICE
 # through these endpoints; this API alone does not implement the audio engine.
 @app.post("/api/calls/{peer_id}")
@@ -625,9 +638,11 @@ def start_voice_call(peer_id: int, authorization: Optional[str] = Header(default
         call_id = secrets.token_urlsafe(18)
         con.execute("""INSERT INTO calls(id,caller_id,callee_id,status,created_at,updated_at)
             VALUES(?,?,?,'ringing',?,?)""", (call_id, uid, peer_id, now, now))
+        presence = con.execute("SELECT last_seen FROM presence WHERE user_id=?", (peer_id,)).fetchone()
+        callee_online = bool(presence and now - int(presence["last_seen"]) <= 45)
     send_push_to_users([peer_id], "ইনকামিং ভয়েস কল", "তোমাকে FAIRY TAIL-এ কল করা হচ্ছে।",
                        {"type": "incoming_call", "call_id": call_id, "caller_id": uid})
-    return {"status": "ok", "call_id": call_id, "call_status": "ringing"}
+    return {"status": "ok", "call_id": call_id, "call_status": "ringing", "callee_online": callee_online}
 
 @app.get("/api/calls/incoming")
 def incoming_voice_calls(authorization: Optional[str] = Header(default=None)):
@@ -655,6 +670,9 @@ def get_call_events(call_id: str, after_id: int = 0,
         rows = con.execute("""SELECT id,sender_id,event_type,payload,created_at
             FROM call_events WHERE call_id=? AND sender_id!=? AND id>?
             ORDER BY id ASC LIMIT 100""", (call_id, uid, max(0, after_id))).fetchall()
+        peer_id = call["callee_id"] if uid == call["caller_id"] else call["caller_id"]
+        presence = con.execute("SELECT last_seen FROM presence WHERE user_id=?", (peer_id,)).fetchone()
+        peer_online = bool(presence and int(time.time()) - int(presence["last_seen"]) <= 45)
     result = []
     for row in rows:
         item = dict(row)
@@ -663,7 +681,7 @@ def get_call_events(call_id: str, after_id: int = 0,
         except Exception:
             item["payload"] = {}
         result.append(item)
-    return {"events": result, "call_status": call["status"]}
+    return {"events": result, "call_status": call["status"], "peer_online": peer_online}
 
 @app.post("/api/calls/{call_id}/events")
 def send_call_event(call_id: str, body: CallEventBody,
