@@ -715,16 +715,16 @@ class _CallPageState extends State<CallPage> {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _minimize();
       },
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        body: ValueListenableBuilder<bool>(
-          valueListenable: Native.inPip,
-          builder: (context, pip, _) => pip
-              ? _pipView(p)
-              : minimized
-                  ? _miniBubble(p)
-                  : Listener(onPointerDown: (_) => _showControls(), child: _fullView(p)),
-        ),
+      child: ValueListenableBuilder<bool>(
+        valueListenable: Native.inPip,
+        builder: (context, pip, _) {
+          if (pip) return Scaffold(body: _pipView(p));
+          if (minimized) return _miniBubble(p);
+          return Scaffold(
+            backgroundColor: Colors.transparent,
+            body: Listener(onPointerDown: (_) => _showControls(), child: _fullView(p)),
+          );
+        },
       ),
     );
   }
