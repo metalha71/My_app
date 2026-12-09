@@ -448,8 +448,8 @@ def current_user_id(authorization):
 def cleanup_expired_content():
     now = int(time.time())
     with db() as con:
-        con.execute("DELETE FROM messages WHERE (room='public' AND created_at<?) OR (room='dm' AND created_at<?)",
-                    (now - 86400, now - 30 * 86400))
+        # Keep chat history in the account database so reinstalling the app
+        # does not erase messages. Stories remain short-lived content.
         con.execute("DELETE FROM stories WHERE created_at<?", (now - 86400,))
 
 @app.get("/api/users")
