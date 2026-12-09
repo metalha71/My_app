@@ -19,25 +19,15 @@ Future<void> setupPushNotifications() async {
     if (Firebase.apps.isEmpty) await Firebase.initializeApp();
     const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
     await localNotifications.initialize(const InitializationSettings(android: androidInit));
-    const notificationsChannel = AndroidNotificationChannel(
-      'fairy_tail_notifications_v21',
+    const channel = AndroidNotificationChannel(
+      'fairy_tail_messages',
       'FAIRY TAIL Notifications',
-      description: 'Guild announcements and app notifications',
+      description: 'Chat messages and incoming voice calls',
       importance: Importance.max,
-      playSound: true,
-      sound: RawResourceAndroidNotificationSound('fairy_notification'),
     );
-    const callsChannel = AndroidNotificationChannel(
-      'fairy_tail_calls_v21',
-      'FAIRY TAIL Calls',
-      description: 'Incoming voice calls',
-      importance: Importance.max,
-      playSound: true,
-      sound: RawResourceAndroidNotificationSound('fairy_ring'),
-    );
-    final android = localNotifications.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-    await android?.createNotificationChannel(notificationsChannel);
-    await android?.createNotificationChannel(callsChannel);
+    await localNotifications
+        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+        ?.createNotificationChannel(channel);
     await localNotifications
         .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
         ?.requestNotificationsPermission();
@@ -59,18 +49,15 @@ Future<void> setupPushNotifications() async {
       // Chat messages and calls are already visible in the app while it is open.
       final type = message.data['type'];
       if (type == 'dm' || type == 'group' || type == 'incoming_call') return;
-      final channelId = type == 'admin_broadcast' ? 'fairy_tail_notifications_v21' : 'fairy_tail_notifications_v21';
       await localNotifications.show(
         message.hashCode,
         title,
         body,
-        NotificationDetails(
+        const NotificationDetails(
           android: AndroidNotificationDetails(
-            channelId,
+            'fairy_tail_messages',
             'FAIRY TAIL Notifications',
-            channelDescription: 'Guild announcements and app notifications',
-            playSound: true,
-            sound: RawResourceAndroidNotificationSound('fairy_notification'),
+            channelDescription: 'Chat messages and incoming voice calls',
             importance: Importance.max,
             priority: Priority.high,
             icon: '@mipmap/ic_launcher',

@@ -1,7 +1,7 @@
 name: fairy_tail_user_app
 description: FAIRY TAIL guild chat app
 publish_to: 'none'
-version: 2.1.0+5
+version: 3.0.0+5
 
 environment:
   sdk: '>=3.3.0 <4.0.0'
@@ -15,12 +15,13 @@ dependencies:
   audioplayers: ^6.8.1
   path_provider: ^2.1.5
   image_picker: ^1.1.2
+  file_picker: ^8.1.6
+  url_launcher: ^6.3.1
   flutter_webrtc: ^0.12.5
   firebase_core: ^4.2.1
   firebase_messaging: ^16.0.3
   flutter_local_notifications: ^19.5.0
   flutter_launcher_icons: ^0.14.4
-  url_launcher: ^6.3.2
 
 dev_dependencies:
   flutter_test:
@@ -30,6 +31,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - assets/app_icon.png
     - assets/sounds/
 
 flutter_launcher_icons:

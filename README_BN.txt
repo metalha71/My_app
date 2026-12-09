@@ -1,19 +1,7 @@
-FAIRY TAIL v2.0 — গিল্ড চ্যাট অ্যাপ (Liquid Glass + WhatsApp স্টাইল)
+FAIRY TAIL v3.0
 
-কী কী আছে
-- লিকুইড গ্লাস ডিজাইন (অ্যানিমেটেড ব্যাকগ্রাউন্ড, গ্লাস কার্ড, গ্লাস নেভিগেশন)
-- গিল্ড গ্রুপ চ্যাট + পার্সোনাল চ্যাট
-- টেক্সট, ছবি, ভয়েস মেসেজ, ইমোজি, স্টিকার
-- রিপ্লাই, কপি, মেসেজ ডিলিট
-- সিন, টাইপিং ইন্ডিকেটর, অনলাইন / শেষ দেখা, আনরিড কাউন্ট
-- অডিও কল (WebRTC) + কল হিস্টোরি
-- ভিডিও কল: "শীঘ্রই আসছে"
-- প্রোফাইল ছবি, নাম, বায়ো এডিট
-- মেসেজ অটো-ডিলিট: গিল্ড ২৪ ঘণ্টা, পার্সোনাল ৩০ দিন
+বিল্ড: এই ZIP-এর সব ফাইল (.github, tools, assets সহ) GitHub repo-তে আপলোড → Actions → Build FAIRY TAIL APK।
+APK শুধু arm/arm64 (প্রায় সব ফোন) তাই সাইজ কম থাকে।
 
-APK বানানো
-GitHub Actions-এর Build FAIRY TAIL APK workflow এখন এই v2.0 source থেকে build হবে।
-Build শেষ হলে Actions run-এর Artifacts থেকে FAIRY-TAIL-APK ডাউনলোড করো।
-
-সার্ভার ঠিকানা
-lib/api.dart-এর apiBaseUrl-এ Bot-Hosting API URL সেট করা আছে।
+নতুন সার্ভার (v4.0) আগে বসাতে হবে: ../server zip-এর main.py।
+সার্ভারের ঠিকানা: lib/api.dart-এর apiBaseUrl।

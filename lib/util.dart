@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'theme.dart';
 
 String two(int n) => n.toString().padLeft(2, '0');
 
@@ -39,9 +41,22 @@ String lastSeenText(int epoch, bool online) {
 }
 
 String durText(int seconds) {
-  final m = seconds ~/ 60;
+  final h = seconds ~/ 3600;
+  final m = (seconds % 3600) ~/ 60;
   final s = seconds % 60;
-  return '${two(m)}:${two(s)}';
+  return h > 0 ? '$h:${two(m)}:${two(s)}' : '${two(m)}:${two(s)}';
+}
+
+String sizeText(int bytes) {
+  if (bytes >= 1048576) return '${(bytes / 1048576).toStringAsFixed(1)} MB';
+  if (bytes >= 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+  return '$bytes B';
+}
+
+String compactCount(int n) {
+  if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
+  if (n >= 1000) return '${(n / 1000).toStringAsFixed(1)}K';
+  return '$n';
 }
 
 String nameOf(Map<String, dynamic> m) {
@@ -57,6 +72,15 @@ int asInt(dynamic v) {
   return int.tryParse(v?.toString() ?? '') ?? 0;
 }
 
+Map<String, dynamic> jsonMap(dynamic raw) {
+  try {
+    final d = jsonDecode(raw?.toString() ?? '');
+    if (d is Map) return Map<String, dynamic>.from(d);
+  } catch (_) {}
+  return <String, dynamic>{};
+}
+
+/// One-line text for chat lists and reply previews.
 String previewOf(Map<String, dynamic>? m) {
   if (m == null) return '';
   final type = (m['media_type'] ?? 'text').toString();
@@ -68,6 +92,20 @@ String previewOf(Map<String, dynamic>? m) {
       return '🎤 ভয়েস মেসেজ';
     case 'sticker':
       return '$body স্টিকার';
+    case 'file':
+      return '📎 ${jsonMap(body)['name'] ?? 'ফাইল'}';
+    case 'call':
+      final j = jsonMap(body);
+      if (j['kind'] == 'group') return '🎙️ কমিউনিটি কল';
+      final video = j['kind'] == 'video';
+      switch (j['outcome']) {
+        case 'connected':
+          return video ? '📹 ভিডিও কল' : '📞 ভয়েস কল';
+        case 'declined':
+          return video ? '📹 রিজেক্টেড ভিডিও কল' : '📞 রিজেক্টেড কল';
+        default:
+          return video ? '📹 মিসড ভিডিও কল' : '📞 মিসড কল';
+      }
     case 'deleted':
       return '🚫 মেসেজ মুছে ফেলা হয়েছে';
     default:
@@ -76,25 +114,27 @@ String previewOf(Map<String, dynamic>? m) {
 }
 
 const List<Color> _nameColors = [
-  Color(0xFF7CF5C8),
-  Color(0xFF8FB6FF),
-  Color(0xFFFFB86B),
-  Color(0xFFFF8FC2),
-  Color(0xFFC9A7FF),
-  Color(0xFFFFE27A),
-  Color(0xFF6EE7F9),
-  Color(0xFFFF9C8F),
+  Color(0xFF4FC3F7),
+  Color(0xFF81C784),
+  Color(0xFFFFB74D),
+  Color(0xFFF06292),
+  Color(0xFFBA68C8),
+  Color(0xFFFFD54F),
+  Color(0xFF4DB6AC),
+  Color(0xFFFF8A65),
 ];
 
 Color nameColor(int id) => _nameColors[id.abs() % _nameColors.length];
 
 void toast(BuildContext context, String message) {
+  final p = Pal.of(context);
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(
-      content: Text(message),
+      content: Text(message, style: TextStyle(color: p.text, fontSize: 14)),
       behavior: SnackBarBehavior.floating,
-      backgroundColor: const Color(0xE6182046),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      backgroundColor: p.dark ? const Color(0xF21B2440) : const Color(0xF2FFFFFF),
+      elevation: 0,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: p.hairline)),
     ));
 }
