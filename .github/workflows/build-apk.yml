@@ -71,9 +71,9 @@ jobs:
               for gradle_file in gradle_files:
                   source = gradle_file.read_text()
                   updated = source
-                  updated = re.sub(r"compileSdkVersion\s+(?:\d+|flutter\\.compileSdkVersion)", "compileSdkVersion 36", updated)
-                  updated = re.sub(r"compileSdkVersion\s*=\s*(?:\d+|flutter\\.compileSdkVersion)", "compileSdkVersion = 36", updated)
-                  updated = re.sub(r"compileSdk\s*=\s*(?:\d+|flutter\\.compileSdkVersion)", "compileSdk = 36", updated)
+                  updated = re.sub(r"compileSdkVersion\s+(?:\d+|flutter\.compileSdkVersion)", "compileSdkVersion 36", updated)
+                  updated = re.sub(r"compileSdkVersion\s*=\s*(?:\d+|flutter\.compileSdkVersion)", "compileSdkVersion = 36", updated)
+                  updated = re.sub(r"compileSdk\s*=\s*(?:\d+|flutter\.compileSdkVersion)", "compileSdk = 36", updated)
                   if updated != source:
                       gradle_file.write_text(updated)
                       patched.append(f"{package['name']}: {gradle_file}")
