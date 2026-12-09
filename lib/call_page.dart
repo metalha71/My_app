@@ -235,6 +235,7 @@ class _CallPageState extends State<CallPage> {
   bool muted = false;
   bool speaker = false;
   bool connected = false;
+  bool ringbackStarted = false;
   bool camOn = false;
   bool screenOn = false;
   bool frontCam = true;
@@ -347,9 +348,13 @@ class _CallPageState extends State<CallPage> {
         final offer = await pc!.createOffer({'offerToReceiveAudio': 1, 'offerToReceiveVideo': 1});
         await pc!.setLocalDescription(offer);
         await _sendEvent('offer', {'sdp': offer.sdp, 'type': offer.type});
-        _setStatus('রিং হচ্ছে...');
-        Native.updateCallNotification(widget.peerName, 'রিং হচ্ছে...');
-        Sfx.playRingback();
+        final online = res['callee_online'] == true;
+        _setStatus(online ? 'রিং হচ্ছে...' : 'কলিং...');
+        Native.updateCallNotification(widget.peerName, online ? 'রিং হচ্ছে...' : 'কলিং...');
+        if (online) {
+          ringbackStarted = true;
+          Sfx.playRingback();
+        }
         ringTimeout = Timer(const Duration(seconds: 55), () {
           if (!connected) _finish('উত্তর দেয়নি', hangup: true);
         });
@@ -374,6 +379,21 @@ class _CallPageState extends State<CallPage> {
         await _handleEvent(e);
       }
       final st = r['call_status']?.toString() ?? '';
+      if (!widget.incoming && !connected && st == 'ringing') {
+        final online = r['peer_online'] == true;
+        final nextStatus = online ? 'রিং হচ্ছে...' : 'কলিং...';
+        if (status != nextStatus) {
+          _setStatus(nextStatus);
+          Native.updateCallNotification(widget.peerName, nextStatus);
+        }
+        if (online && !ringbackStarted) {
+          ringbackStarted = true;
+          Sfx.playRingback();
+        } else if (!online && ringbackStarted) {
+          ringbackStarted = false;
+          Sfx.stopRing();
+        }
+      }
       if (st == 'rejected') {
         _finish('কল রিজেক্ট করা হয়েছে');
       } else if (st == 'ended' || st == 'missed') {
@@ -462,6 +482,7 @@ class _CallPageState extends State<CallPage> {
     if (wasConnected) return;
     _showControls();
     Sfx.stopRing();
+    ringbackStarted = false;
     Sfx.callConnect();
     try {
       Helper.setSpeakerphoneOn(speaker);
