@@ -598,6 +598,7 @@ class _CallPageState extends State<CallPage> {
   }
 
   Future<void> _stopVideo({bool negotiate = true, bool notify = true}) async {
+    final wasScreenSharing = screenOn;
     final sender = vSender;
     vSender = null;
     if (sender != null) {
@@ -613,6 +614,9 @@ class _CallPageState extends State<CallPage> {
     localR.srcObject = null;
     camOn = false;
     screenOn = false;
+    if (wasScreenSharing) {
+      await Native.startCallService(widget.peerName, 'কল চলছে', mediaProjection: false);
+    }
     if (mounted) setState(() {});
     if (negotiate && sender != null) await _renegotiate();
     if (notify) _sendState();
