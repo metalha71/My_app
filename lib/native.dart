@@ -29,6 +29,15 @@ class Native {
   static Future<void> updateCallNotification(String title, String text) =>
       _call('updateCallNotification', {'title': title, 'text': text});
   static Future<void> setCallActive(bool active) => _call('setCallActive', {'active': active});
+  static Future<bool> setCallAudioRoute(bool speaker) => _call('setCallAudioRoute', {'speaker': speaker});
+  static Future<bool> resetCallAudioRoute() => _call('resetCallAudioRoute');
+  static Future<int> getRingerMode() async {
+    try {
+      return (await _ch.invokeMethod<int>('getRingerMode')) ?? 0;
+    } catch (_) {
+      return 2;
+    }
+  }
   static Future<bool> enterPip() => _call('enterPip');
   static Future<void> exitPip() => _call('exitPip');
 }

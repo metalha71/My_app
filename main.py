@@ -142,9 +142,13 @@ def send_push_to_users(user_ids, title, body, data=None):
     payload = {str(k): str(v)[:500] for k, v in (data or {}).items()}
     for offset in range(0, len(rows), 500):
         batch = rows[offset:offset + 500]
+        # Data-only delivery lets the Android client display a local notification
+        # with the app's own sound channel instead of the device default sound.
+        notification_data = dict(payload)
+        notification_data["title"] = str(title)[:120]
+        notification_data["body"] = str(body)[:500]
         msg = messaging.MulticastMessage(
-            notification=messaging.Notification(title=str(title)[:120], body=str(body)[:500]),
-            data=payload,
+            data=notification_data,
             tokens=[r["token"] for r in batch],
             android=messaging.AndroidConfig(priority="high"),
         )

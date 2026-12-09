@@ -48,10 +48,21 @@ class _IncomingCallPageState extends State<IncomingCallPage> {
   @override
   void initState() {
     super.initState();
-    Sfx.playRingtone();
-    HapticFeedback.heavyImpact();
-    _vibe = Timer.periodic(const Duration(milliseconds: 1400), (_) => HapticFeedback.vibrate());
+    _startIncomingAlert();
     _watch = Timer.periodic(const Duration(milliseconds: 1500), (_) => _check());
+  }
+
+  Future<void> _startIncomingAlert() async {
+    // Android ringer mode: 0=silent, 1=vibrate, 2=normal.
+    final mode = await Native.getRingerMode();
+    if (!mounted || _done) return;
+    if (mode == 2) {
+      Sfx.playRingtone();
+    }
+    if (mode == 1 || mode == 2) {
+      HapticFeedback.heavyImpact();
+      _vibe = Timer.periodic(const Duration(milliseconds: 1400), (_) => HapticFeedback.vibrate());
+    }
   }
 
   @override
@@ -335,6 +346,7 @@ class _CallPageState extends State<CallPage> {
       await Native.startCallService(widget.peerName, widget.kind == 'video' ? 'ভিডিও কল চলছে' : 'ভয়েস কল চলছে');
       await Native.setCallActive(true);
       speaker = widget.kind == 'video';
+      await Native.setCallAudioRoute(speaker);
 
       if (widget.kind == 'video') await _openCamera(negotiate: false);
 
@@ -484,9 +496,7 @@ class _CallPageState extends State<CallPage> {
     Sfx.stopRing();
     ringbackStarted = false;
     Sfx.callConnect();
-    try {
-      Helper.setSpeakerphoneOn(speaker);
-    } catch (_) {}
+    await Native.setCallAudioRoute(speaker);
     clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) {
         setState(() => seconds++);
@@ -655,12 +665,15 @@ class _CallPageState extends State<CallPage> {
     setState(() {});
   }
 
-  void _toggleSpeaker() {
-    speaker = !speaker;
-    try {
-      Helper.setSpeakerphoneOn(speaker);
-    } catch (_) {}
-    setState(() {});
+  Future<void> _toggleSpeaker() async {
+    final next = !speaker;
+    final ok = await Native.setCallAudioRoute(next);
+    if (!mounted) return;
+    if (ok) {
+      setState(() => speaker = next);
+    } else {
+      toast(context, 'স্পিকার পরিবর্তন করা যায়নি। আবার চেষ্টা করো।');
+    }
   }
 
   Future<void> _minimize() async {
@@ -702,6 +715,7 @@ class _CallPageState extends State<CallPage> {
     }
     await _cleanup();
     await Native.setCallActive(false);
+    await Native.resetCallAudioRoute();
     await Native.stopCallService();
     if (Native.inPip.value) await Native.exitPip();
     if (!mounted) return;

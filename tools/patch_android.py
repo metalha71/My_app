@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Runs in CI after `flutter create`: adds permissions, Picture-in-Picture, and the call foreground service."""
-import glob, os, re, sys
+import glob, os, re, sys, shutil
 
 MANIFEST = "android/app/src/main/AndroidManifest.xml"
 PERMS = [
     "INTERNET", "RECORD_AUDIO", "CAMERA", "MODIFY_AUDIO_SETTINGS", "ACCESS_NETWORK_STATE",
     "CHANGE_NETWORK_STATE", "VIBRATE", "POST_NOTIFICATIONS", "WAKE_LOCK", "BLUETOOTH", "BLUETOOTH_CONNECT",
     "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MICROPHONE", "FOREGROUND_SERVICE_MEDIA_PROJECTION",
+    "USE_FULL_SCREEN_INTENT",
 ]
 FEATURES = ["android.hardware.camera", "android.hardware.camera.autofocus", "android.hardware.microphone"]
 
@@ -60,6 +61,8 @@ import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.media.AudioManager
+import android.media.AudioDeviceInfo
 import android.os.Build
 import android.util.Rational
 import io.flutter.embedding.android.FlutterActivity
@@ -68,6 +71,14 @@ import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+    }
+
     override fun provideFlutterEngine(context: Context): FlutterEngine? {
         return FlutterEngineCache.getInstance().get("fairy_tail_engine")
     }
@@ -112,6 +123,23 @@ class MainActivity : FlutterActivity() {
                     callActive = call.argument<Boolean>("active") ?: false
                     result.success(true)
                 }
+                "setCallAudioRoute" -> {
+                    result.success(setCallAudioRoute(call.argument<Boolean>("speaker") ?: false))
+                }
+                "resetCallAudioRoute" -> {
+                    try {
+                        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                        if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
+                        @Suppress("DEPRECATION")
+                        run { am.isSpeakerphoneOn = false }
+                        am.mode = AudioManager.MODE_NORMAL
+                        result.success(true)
+                    } catch (e: Exception) { result.success(false) }
+                }
+                "getRingerMode" -> {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    result.success(am.ringerMode)
+                }
                 "enterPip" -> result.success(enterPip())
                 "exitPip" -> {
                     try {
@@ -124,6 +152,19 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun setCallAudioRoute(useSpeaker: Boolean): Boolean {
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        am.mode = AudioManager.MODE_IN_COMMUNICATION
+        if (Build.VERSION.SDK_INT >= 31) {
+            val wantedType = if (useSpeaker) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+            val device = am.availableCommunicationDevices.firstOrNull { it.type == wantedType }
+            if (device != null) return am.setCommunicationDevice(device)
+        }
+        @Suppress("DEPRECATION")
+        run { am.isSpeakerphoneOn = useSpeaker }
+        return true
     }
 
     private fun enterPip(): Boolean {
@@ -256,3 +297,14 @@ open(main_path, "w", encoding="utf-8").write(MAIN_KT)
 open(os.path.join(folder, "CallService.kt"), "w", encoding="utf-8").write(SERVICE_KT)
 open(os.path.join(folder, "CallApplication.kt"), "w", encoding="utf-8").write(APPLICATION_KT)
 print("patched manifest + wrote cached Flutter engine, Activity and call service for package", pkg)
+
+
+# Package the app-owned notification and ringtone WAV files as Android raw resources.
+raw_dir = "android/app/src/main/res/raw"
+os.makedirs(raw_dir, exist_ok=True)
+for source_name, resource_name in (("msg_in.wav", "msg_in.wav"), ("ring_aurora.wav", "ring_aurora.wav")):
+    source_path = os.path.join("assets", "sounds", source_name)
+    if not os.path.isfile(source_path):
+        raise SystemExit("Required notification sound is missing: " + source_path)
+    shutil.copyfile(source_path, os.path.join(raw_dir, resource_name))
+print("Installed app-owned notification sounds into Android raw resources.")
