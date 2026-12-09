@@ -67,7 +67,6 @@ Future<void> _showRemoteNotification(RemoteMessage message, {bool background = f
     playSound: true,
     enableVibration: true,
     sound: RawResourceAndroidNotificationSound(isCall ? 'ring_aurora' : 'msg_in'),
-    audioAttributesUsage: isCall ? AudioAttributesUsage.ringtone : AudioAttributesUsage.notification,
     vibrationPattern: isCall
         ? Int64List.fromList([0, 700, 350, 700, 350, 1000])
         : Int64List.fromList([0, 250, 150, 250]),
