@@ -457,16 +457,35 @@ class _CallPageState extends State<CallPage> {
       });
       await _attachVideo(s, screen: false, negotiate: negotiate);
     } catch (e) {
-      if (mounted) toast(context, 'ক্যামেরা চালু করা যায়নি। ক্যামেরা পারমিশন দিয়েছ কি?');
+      debugPrint('Camera start failed: $e');
+      if (mounted) toast(context, 'ক্যামেরা চালু হয়নি। Settings থেকে Camera permission Allow করো।');
     }
   }
 
   Future<void> _openScreen() async {
     try {
-      final s = await navigator.mediaDevices.getDisplayMedia({'video': {'frameRate': {'ideal': 15}}, 'audio': false});
+      // Android 14+ requires explicit MediaProjection consent before its
+      // foreground service is promoted to the mediaProjection type.
+      if (WebRTC.platformIsAndroid) {
+        final granted = await Helper.requestCapturePermission();
+        if (!granted) {
+          if (mounted) toast(context, 'স্ক্রিন শেয়ারের অনুমতি দেওয়া হয়নি।');
+          return;
+        }
+        await Native.startCallService(
+          widget.peerName,
+          'স্ক্রিন শেয়ার চলছে',
+          mediaProjection: true,
+        );
+      }
+      final s = await navigator.mediaDevices.getDisplayMedia({
+        'video': {'frameRate': {'ideal': 15}},
+        'audio': false,
+      });
       await _attachVideo(s, screen: true);
     } catch (e) {
-      if (mounted) toast(context, 'স্ক্রিন শেয়ার শুরু করা যায়নি।');
+      debugPrint('Screen share failed: $e');
+      if (mounted) toast(context, 'স্ক্রিন শেয়ার চালু হয়নি: ${e.toString()}');
     }
   }
 
