@@ -102,7 +102,10 @@ jobs:
                   for i, line in enumerate(lines):
                       if re.search(r"\bcompileSdkVersion\b", line):
                           indent = re.match(r"\s*", line).group(0)
-                          lines[i] = indent + "compileSdkVersion 36"
+                          if gradle.suffix == ".kts":
+                              lines[i] = indent + "compileSdk = 36"
+                          else:
+                              lines[i] = indent + "compileSdkVersion 36"
                       elif re.search(r"\bcompileSdk\s*=", line):
                           indent = re.match(r"\s*", line).group(0)
                           lines[i] = indent + "compileSdk = 36"
