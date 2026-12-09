@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - "incoming/*.zip"
+      - ".github/workflows/*.zip"
     branches: [ main ]
 
 permissions:
@@ -31,15 +32,18 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, pathlib, zipfile
-          incoming = pathlib.Path("incoming")
-          archives = sorted(incoming.glob("*.zip"))
-          if not archives:
-              raise SystemExit("No ZIP found in incoming/. Upload FAIRY-TAIL-app-build.zip there first.")
-          archive = archives[-1]
+          candidates = list(pathlib.Path("incoming").glob("*.zip"))
+          candidates += list(pathlib.Path(".github/workflows").glob("*.zip"))
+          if not candidates:
+              raise SystemExit("No project ZIP found in incoming/ or .github/workflows/.")
+          archive = sorted(candidates, key=lambda p: p.stat().st_mtime)[-1]
           root = pathlib.Path(".").resolve()
           copied = 0
           skipped_workflows = 0
           with zipfile.ZipFile(archive) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"ZIP integrity check failed at: {bad}")
               for info in z.infolist():
                   name = info.filename.replace("\\", "/")
                   if not name or name.endswith("/"):
@@ -47,10 +51,9 @@ jobs:
                   target = (root / name).resolve()
                   if target != root and root not in target.parents:
                       raise SystemExit(f"Unsafe ZIP path rejected: {name}")
-                  if name.startswith(".git/") or name == ".git":
+                  if name == ".git" or name.startswith(".git/"):
                       continue
-                  # Keep the repository's active CI workflows; the ZIP's build workflow
-                  # is an older copy and must not overwrite the current configured build.
+                  # Preserve the live CI workflows already configured in this repo.
                   if name.startswith(".github/workflows/"):
                       skipped_workflows += 1
                       continue
@@ -60,7 +63,7 @@ jobs:
                   with z.open(info) as src, open(target, "wb") as dst:
                       dst.write(src.read())
                   copied += 1
-          print(f"Extracted {copied} project files; preserved {skipped_workflows} archived workflow file(s).")
+          print(f"Imported {copied} files; preserved {skipped_workflows} archived workflow file(s).")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"archive={archive.as_posix()}\\n")
               out.write(f"copied={copied}\\n")
@@ -86,10 +89,10 @@ jobs:
         if: always()
         shell: bash
         run: |
-          rm -f incoming/*.zip
+          rm -f incoming/*.zip .github/workflows/*.zip
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A incoming
+          git add -A -- incoming .github/workflows
           if ! git diff --cached --quiet; then
             git commit -m "Remove processed project ZIP"
             git push origin HEAD:main
