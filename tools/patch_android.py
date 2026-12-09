@@ -30,7 +30,7 @@ if "supportsPictureInPicture" not in m:
 
 # foreground service that keeps the microphone alive when the app is minimised
 if ".CallService" not in m:
-    svc = '        <service android:name=".CallService" android:exported="false" android:foregroundServiceType="microphone" />\n    '
+    svc = '        <service android:name=".CallService" android:exported="false" android:foregroundServiceType="microphone|mediaProjection" />\n    '
     m = m.replace("</application>", svc + "</application>", 1)
 
 open(MANIFEST, "w", encoding="utf-8").write(m)
@@ -69,6 +69,7 @@ class MainActivity : FlutterActivity() {
                         val i = Intent(this, CallService::class.java)
                         i.putExtra("title", call.argument<String>("title") ?: "FAIRY TAIL")
                         i.putExtra("text", call.argument<String>("text") ?: "")
+                        i.putExtra("mediaProjection", call.argument<Boolean>("mediaProjection") ?: false)
                         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
                         result.success(true)
                     } catch (e: Exception) {
@@ -158,7 +159,10 @@ class CallService : Service() {
             .setContentIntent(pi)
             .build()
         if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(4107, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            val serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                (if (intent?.getBooleanExtra("mediaProjection", false) == true)
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
+            startForeground(4107, notification, serviceType)
         } else {
             startForeground(4107, notification)
         }
