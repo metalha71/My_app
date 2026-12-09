@@ -47,7 +47,8 @@ jobs:
         run: python3 tool/generate_sounds.py
       - name: Install packages
         run: flutter pub get
-      - name: Fix Android plugin compile SDKs
+      - name: Force compile SDK 36 for every Android plugin
+        shell: bash
         run: |
           python3 <<'PY'
           import json
@@ -55,34 +56,80 @@ jobs:
           from pathlib import Path
           from urllib.parse import urlparse, unquote
 
+          roots = []
+          metadata = Path(".flutter-plugins-dependencies")
+          if metadata.exists():
+              data = json.loads(metadata.read_text())
+              for plugin in data.get("plugins", {}).get("android", []):
+                  raw = plugin.get("path")
+                  if raw:
+                      p = Path(raw)
+                      if not p.is_absolute():
+                          p = (Path.cwd() / p).resolve()
+                      if p.exists():
+                          roots.append((plugin.get("name", p.name), p))
+
           config = json.loads(Path(".dart_tool/package_config.json").read_text())
-          patched = []
-          missing = []
           for package in config["packages"]:
-              root_uri = package["rootUri"]
-              if root_uri.startswith("file:"):
-                  package_dir = Path(unquote(urlparse(root_uri).path))
+              raw = package["rootUri"]
+              if raw.startswith("file:"):
+                  p = Path(unquote(urlparse(raw).path))
               else:
-                  package_dir = (Path(".dart_tool") / root_uri).resolve()
-              android_dir = package_dir.resolve() / "android"
-              if not android_dir.is_dir():
+                  p = (Path(".dart_tool") / raw).resolve()
+              if p.exists():
+                  roots.append((package["name"], p.resolve()))
+
+          seen = set()
+          changed = []
+          file_picker_seen = False
+          file_picker_changed = False
+
+          for name, root in roots:
+              if name == "file_picker":
+                  file_picker_seen = True
+              android = root if root.name == "android" else root / "android"
+              if not android.is_dir():
                   continue
-              gradle_files = list(android_dir.rglob("build.gradle")) + list(android_dir.rglob("build.gradle.kts"))
-              for gradle_file in gradle_files:
-                  source = gradle_file.read_text()
+              gradle_files = list(android.rglob("build.gradle")) + list(android.rglob("build.gradle.kts"))
+              for gradle in gradle_files:
+                  gradle = gradle.resolve()
+                  if gradle in seen:
+                      continue
+                  seen.add(gradle)
+                  source = gradle.read_text()
                   updated = source
-                  updated = re.sub(r"compileSdkVersion\s+(?:\d+|flutter\.compileSdkVersion)", "compileSdkVersion 36", updated)
-                  updated = re.sub(r"compileSdkVersion\s*=\s*(?:\d+|flutter\.compileSdkVersion)", "compileSdkVersion = 36", updated)
-                  updated = re.sub(r"compileSdk\s*=\s*(?:\d+|flutter\.compileSdkVersion)", "compileSdk = 36", updated)
+                  lines = updated.splitlines()
+                  for i, line in enumerate(lines):
+                      if re.search(r"\\bcompileSdkVersion\\b", line):
+                          indent = re.match(r"\\s*", line).group(0)
+                          lines[i] = indent + "compileSdkVersion 36"
+                      elif re.search(r"\\bcompileSdk\\s*=", line):
+                          indent = re.match(r"\\s*", line).group(0)
+                          lines[i] = indent + "compileSdk = 36"
+                  updated = "\\n".join(lines) + ("\\n" if source.endswith("\\n") else "")
+                  if updated == source and ("compileSdkVersion" not in source and "compileSdk" not in source):
+                      match = re.search(r"(?m)^(\\s*)android\\s*\\{", source)
+                      if match:
+                          indent = match.group(1) + "    "
+                          updated = source[:match.end()] + "\\n" + indent + ("compileSdk = 36" if gradle.suffix == ".kts" else "compileSdkVersion 36") + source[match.end():]
                   if updated != source:
-                      gradle_file.write_text(updated)
-                      patched.append(f"{package['name']}: {gradle_file}")
-          print(f"Patched {len(patched)} Android plugin Gradle file(s) to compileSdk 36.")
-          for item in patched:
+                      gradle.write_text(updated)
+                      changed.append(f"{name}: {gradle}")
+                      if name == "file_picker":
+                          file_picker_changed = True
+                  if name == "file_picker":
+                      print(f"FILE_PICKER_GRADLE {gradle}")
+                      for line in updated.splitlines():
+                          if "compileSdk" in line:
+                              print("  " + line.strip())
+
+          print(f"Patched {len(changed)} Android plugin Gradle file(s) to API 36.")
+          for item in changed:
               print(item)
-          for required in ("file_picker", "flutter_plugin_android_lifecycle", "flutter_webrtc"):
-              if not any(item.startswith(required + ":") for item in patched):
-                  print(f"NOTE: {required} did not need a direct compileSdk edit or uses another Gradle syntax.")
+          if not file_picker_seen:
+              raise SystemExit("ERROR: file_picker Android plugin was not found in Flutter plugin metadata/package config.")
+          if not file_picker_changed:
+              raise SystemExit("ERROR: file_picker Gradle file was not changed; refusing to continue with a known-bad build.")
           PY
       - name: Generate launcher icon
         run: dart run flutter_launcher_icons
