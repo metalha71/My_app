@@ -481,7 +481,7 @@ class _CallPageState extends State<CallPage> {
     } catch (_) {}
   }
 
-  void _onConnected() {
+  Future<void> _onConnected() async {
     if (finished) return;
     reconnectTimer?.cancel();
     reconnectAttemptTimer?.cancel();
