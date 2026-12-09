@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
@@ -32,14 +33,26 @@ class FairyTailApp extends StatefulWidget {
 }
 
 class _FairyTailAppState extends State<FairyTailApp> with WidgetsBindingObserver {
+  Timer? _presenceTimer;
+
+  Future<void> _sendPresence() async {
+    if (!Session.loggedIn) return;
+    try {
+      await Api.post('/api/presence/heartbeat');
+    } catch (_) {}
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _sendPresence();
+    _presenceTimer = Timer.periodic(const Duration(seconds: 20), (_) => _sendPresence());
   }
 
   @override
   void dispose() {
+    _presenceTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
