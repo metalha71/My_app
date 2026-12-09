@@ -23,7 +23,8 @@ class Native {
   }
 
   /// Keeps the microphone alive while the app is minimised.
-  static Future<void> startCallService(String title, String text) => _call('startCallService', {'title': title, 'text': text});
+  static Future<void> startCallService(String title, String text, {bool mediaProjection = false}) =>
+      _call('startCallService', {'title': title, 'text': text, 'mediaProjection': mediaProjection});
   static Future<void> stopCallService() => _call('stopCallService');
   static Future<void> setCallActive(bool active) => _call('setCallActive', {'active': active});
   static Future<bool> enterPip() => _call('enterPip');
