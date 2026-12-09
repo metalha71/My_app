@@ -26,6 +26,8 @@ class Native {
   static Future<void> startCallService(String title, String text, {bool mediaProjection = false}) =>
       _call('startCallService', {'title': title, 'text': text, 'mediaProjection': mediaProjection});
   static Future<void> stopCallService() => _call('stopCallService');
+  static Future<void> updateCallNotification(String title, String text) =>
+      _call('updateCallNotification', {'title': title, 'text': text});
   static Future<void> setCallActive(bool active) => _call('setCallActive', {'active': active});
   static Future<bool> enterPip() => _call('enterPip');
   static Future<void> exitPip() => _call('exitPip');
