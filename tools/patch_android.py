@@ -101,7 +101,6 @@ class MainActivity : FlutterActivity() {
                         val i = Intent(this, CallService::class.java)
                         i.putExtra("title", call.argument<String>("title") ?: "FAIRY TAIL")
                         i.putExtra("text", call.argument<String>("text") ?: "")
-                        i.putExtra("mediaProjection", false)
                         startService(i)
                         result.success(true)
                     } catch (e: Exception) {
@@ -164,12 +163,16 @@ import android.os.PowerManager
 
 class CallService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
+    private var mediaProjectionActive = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val title = intent?.getStringExtra("title") ?: "FAIRY TAIL"
         val text = intent?.getStringExtra("text") ?: ""
+        if (intent?.hasExtra("mediaProjection") == true) {
+            mediaProjectionActive = intent.getBooleanExtra("mediaProjection", false)
+        }
         val channelId = "ft_active_call"
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) {
@@ -188,7 +191,7 @@ class CallService : Service() {
             .build()
         if (Build.VERSION.SDK_INT >= 29) {
             val serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
-                (if (intent?.getBooleanExtra("mediaProjection", false) == true)
+                (if (mediaProjectionActive)
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
             startForeground(4107, notification, serviceType)
         } else {
