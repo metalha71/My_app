@@ -34,7 +34,7 @@ if ".CallService" not in m:
     m = m.replace("</application>", svc + "</application>", 1)
 
 # Keep the Flutter engine cached while the Activity is removed from Recents.
-app_match = re.search(r"<application\\b[^>]*>", m, re.S)
+app_match = re.search(r"<application[^>]*>", m, re.S)
 if not app_match:
     sys.exit("application declaration not found in manifest")
 app_tag = app_match.group(0)
