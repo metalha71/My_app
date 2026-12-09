@@ -98,10 +98,11 @@ class MainActivity : FlutterActivity() {
                 }
                 "updateCallNotification" -> {
                     try {
-                        val i = Intent(this, CallService::class.java)
-                        i.putExtra("title", call.argument<String>("title") ?: "FAIRY TAIL")
-                        i.putExtra("text", call.argument<String>("text") ?: "")
-                        startService(i)
+                        CallService.updateNotification(
+                            this,
+                            call.argument<String>("title") ?: "FAIRY TAIL",
+                            call.argument<String>("text") ?: ""
+                        )
                         result.success(true)
                     } catch (e: Exception) {
                         result.success(false)
@@ -164,6 +165,28 @@ import android.os.PowerManager
 class CallService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var mediaProjectionActive = false
+
+    companion object {
+        fun updateNotification(context: Context, title: String, text: String) {
+            val channelId = "ft_active_call"
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (Build.VERSION.SDK_INT >= 26) {
+                nm.createNotificationChannel(NotificationChannel(channelId, "Ongoing call", NotificationManager.IMPORTANCE_LOW))
+            }
+            val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            val flagsPi = if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE else PendingIntent.FLAG_UPDATE_CURRENT
+            val pi = PendingIntent.getActivity(context, 0, launch, flagsPi)
+            val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channelId) else Notification.Builder(context)
+            val notification = builder
+                .setContentTitle(title)
+                .setContentText(text)
+                .setSmallIcon(context.applicationInfo.icon)
+                .setOngoing(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(4107, notification)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
