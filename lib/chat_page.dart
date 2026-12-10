@@ -23,9 +23,10 @@ enum _Panel { none, emoji, sticker }
 class ChatPage extends StatefulWidget {
   final bool group;
   final int? peerId;
+  final int? groupId;
   final String title;
   final String avatarUrl;
-  const ChatPage({super.key, required this.group, this.peerId, required this.title, this.avatarUrl = ''});
+  const ChatPage({super.key, required this.group, this.peerId, this.groupId, required this.title, this.avatarUrl = ''});
 
   @override
   State<ChatPage> createState() => _ChatPageState();
@@ -74,9 +75,10 @@ class _ChatPageState extends State<ChatPage> {
   StreamSubscription? _ampSub;
   final List<double> levels = [];
 
-  String get roomKey => LocalStore.roomKey(group: widget.group, peerId: widget.peerId);
-  String get endpoint => widget.group ? '/api/chat/public' : '/api/chat/dm/${widget.peerId}';
-  String get typingRoom => widget.group ? 'public' : 'dm:${widget.peerId}';
+  bool get isCustomGroup => widget.groupId != null;
+  String get roomKey => LocalStore.roomKey(group: widget.group, peerId: widget.peerId, groupId: widget.groupId);
+  String get endpoint => isCustomGroup ? '/api/groups/${widget.groupId}/messages' : (widget.group ? '/api/chat/public' : '/api/chat/dm/${widget.peerId}');
+  String get typingRoom => isCustomGroup ? 'group:${widget.groupId}' : (widget.group ? 'public' : 'dm:${widget.peerId}');
 
   @override
   void initState() {
@@ -84,7 +86,7 @@ class _ChatPageState extends State<ChatPage> {
     _loadCached();
     refresh();
     _poll = Timer.periodic(const Duration(seconds: 3), (_) => refresh());
-    if (widget.group) {
+    if (widget.group && !isCustomGroup) {
       _loadCall();
       _callPoll = Timer.periodic(const Duration(seconds: 5), (_) => _loadCall());
     }
@@ -625,7 +627,7 @@ class _ChatPageState extends State<ChatPage> {
         body: SafeArea(
           child: Column(children: [
             searching ? _searchBar(p) : _header(p),
-            if (widget.group && activeCall != null) _callBanner(p),
+            if (widget.group && !isCustomGroup && activeCall != null) _callBanner(p),
             Expanded(child: Stack(children: [
               _messageList(p),
               if (showDown)
@@ -700,7 +702,7 @@ class _ChatPageState extends State<ChatPage> {
             IconBtn(icon: Icons.videocam_rounded, plain: true, color: p.accent, onTap: () => _startCall('video')),
             IconBtn(icon: Icons.call_rounded, plain: true, color: p.accent, onTap: () => _startCall('audio')),
           ],
-          if (widget.group && activeCall == null && canStartCall) IconBtn(icon: Icons.call_rounded, plain: true, color: p.accent, onTap: _communityCall),
+          if (widget.group && !isCustomGroup && activeCall == null && canStartCall) IconBtn(icon: Icons.call_rounded, plain: true, color: p.accent, onTap: _communityCall),
           IconBtn(icon: Icons.more_vert_rounded, plain: true, onTap: _chatMenu),
         ]),
       ),
