@@ -179,6 +179,7 @@ class ChatsTab extends StatefulWidget {
 class _ChatsTabState extends State<ChatsTab> {
   Map<String, dynamic>? group;
   List<Map<String, dynamic>> chats = [];
+  List<Map<String, dynamic>> customGroups = [];
   List<Map<String, dynamic>> found = [];
   Map<String, dynamic> retention = {};
   bool loading = true;
@@ -207,8 +208,10 @@ class _ChatsTabState extends State<ChatsTab> {
 
   Future<void> load() async {
     try {
-      final r = await Api.get('/api/chats');
+      final results = await Future.wait([Api.get('/api/chats'), Api.get('/api/groups')]);
+      final r = results[0];
       final list = ((r['chats'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      final groupList = ((results[1]['groups'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
       final g = r['group'] == null ? null : Map<String, dynamic>.from(r['group'] as Map);
       var unread = asInt(g?['unread']);
       for (final c in list) {
@@ -218,6 +221,7 @@ class _ChatsTabState extends State<ChatsTab> {
       if (!mounted) return;
       setState(() {
         chats = list;
+        customGroups = groupList;
         group = g;
         retention = r['retention'] is Map ? Map<String, dynamic>.from(r['retention'] as Map) : {};
         loading = false;
@@ -250,6 +254,70 @@ class _ChatsTabState extends State<ChatsTab> {
   }
 
   void _openGroup() => Navigator.push(context, MaterialPageRoute(builder: (_) => const ChatPage(group: true, title: 'FAIRY TAIL কমিউনিটি'))).then((_) => load());
+
+  Future<void> _createGroup() async {
+    final p = Pal.of(context);
+    final nameCtl = TextEditingController();
+    final selected = <int>{};
+    List<Map<String, dynamic>> users = [];
+    try {
+      final r = await Api.get('/api/users');
+      users = ((r['users'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    } catch (e) {
+      if (mounted) toast(context, e.toString());
+      nameCtl.dispose();
+      return;
+    }
+    if (!mounted) { nameCtl.dispose(); return; }
+    final created = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setModal) => AlertDialog(
+        backgroundColor: p.sheet,
+        title: Text('নতুন গ্রুপ তৈরি', style: TextStyle(color: p.text, fontWeight: FontWeight.w800)),
+        content: SizedBox(width: double.maxFinite, height: 420, child: Column(children: [
+          TextField(controller: nameCtl, maxLength: 60, style: TextStyle(color: p.text),
+            decoration: InputDecoration(labelText: 'গ্রুপের নাম', labelStyle: TextStyle(color: p.muted))),
+          Align(alignment: Alignment.centerLeft, child: Text('মেম্বার বেছে নাও', style: TextStyle(color: p.muted, fontWeight: FontWeight.w700))),
+          Expanded(child: users.isEmpty
+            ? Center(child: Text('এখনো অন্য কোনো মেম্বার নেই', style: TextStyle(color: p.muted)))
+            : ListView.builder(itemCount: users.length, itemBuilder: (_, i) {
+                final u = users[i]; final id = asInt(u['id']); final checked = selected.contains(id);
+                return CheckboxListTile(
+                  value: checked, activeColor: p.accent, contentPadding: EdgeInsets.zero,
+                  title: Text(nameOf(u), style: TextStyle(color: p.text)),
+                  subtitle: Text('@${u['identifier']}', style: TextStyle(color: p.muted)),
+                  onChanged: (v) => setModal(() { if (v == true) selected.add(id); else selected.remove(id); }),
+                );
+              })),
+          Text('শুধু নির্বাচিত মেম্বাররাই এই প্রাইভেট গ্রুপ দেখতে পারবে।', style: TextStyle(color: p.muted, fontSize: 12)),
+        ])),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('বাতিল')),
+          FilledButton(onPressed: () async {
+            final n = nameCtl.text.trim();
+            if (n.length < 2) { toast(context, 'গ্রুপের নাম অন্তত ২ অক্ষরের দাও।'); return; }
+            try {
+              final result = await Api.post('/api/groups', {'name': n, 'member_ids': selected.toList()});
+              if (ctx.mounted) Navigator.pop(ctx, Map<String,dynamic>.from(result['group'] as Map));
+            } catch (e) { if (ctx.mounted) toast(context, e.toString()); }
+          }, child: const Text('গ্রুপ তৈরি')),
+        ],
+      )),
+    );
+    nameCtl.dispose();
+    if (created != null && mounted) {
+      await load();
+      Navigator.push(context, MaterialPageRoute(builder: (_) => ChatPage(
+        group: true, groupId: asInt(created['id']), title: (created['name'] ?? 'Group').toString(),
+      ))).then((_) => load());
+    }
+  }
+
+  void _openCustomGroup(Map<String, dynamic> g) {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => ChatPage(
+      group: true, groupId: asInt(g['id']), title: (g['name'] ?? 'Group').toString(),
+    ))).then((_) => load());
+  }
 
   void _openUser(Map<String, dynamic> u) {
     Navigator.push(
@@ -341,6 +409,8 @@ class _ChatsTabState extends State<ChatsTab> {
             const AppMark(size: 38),
             const SizedBox(width: 12),
             Expanded(child: Text('চ্যাট', style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: p.text))),
+            IconBtn(icon: Icons.group_add_rounded, size: 40, onTap: _createGroup),
+            const SizedBox(width: 6),
             IconBtn(icon: Icons.edit_square, size: 40, onTap: () => searchFocus.requestFocus()),
             const SizedBox(width: 6),
             IconBtn(icon: Icons.settings_rounded, size: 40, onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsPage()))),
@@ -380,6 +450,15 @@ class _ChatsTabState extends State<ChatsTab> {
                 unread: asInt(group?['unread']),
                 onTap: _openGroup,
                 highlight: true),
+          if (customGroups.isNotEmpty) ...[
+            Padding(padding: const EdgeInsets.fromLTRB(4, 12, 4, 8), child: Text('তোমার গ্রুপ', style: TextStyle(fontSize: 13, color: p.muted, fontWeight: FontWeight.w700))),
+            for (final g in customGroups)
+              _tile(p, avatar: Avatar(radius: 27, group: true, name: (g['name'] ?? 'G').toString()),
+                title: (g['name'] ?? 'Group').toString(),
+                subtitle: (g['last_body'] ?? '${asInt(g['member_count'])} জন মেম্বার').toString(),
+                time: g['last_created_at'] == null ? '' : listTime(asInt(g['last_created_at'])),
+                unread: 0, onTap: () => _openCustomGroup(g), highlight: true),
+          ],
           if (loading) const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator())),
           for (final c in contacts)
             _tile(p,
