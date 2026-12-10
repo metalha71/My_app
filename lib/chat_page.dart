@@ -586,7 +586,7 @@ class _ChatPageState extends State<ChatPage> {
   String get _subtitle {
     if (widget.group) {
       if (groupTyping.isNotEmpty) return '${groupTyping.join(', ')} টাইপ করছে...';
-      return onlineCount > 0 ? '$onlineCount জন অনলাইন' : 'কমিউনিটি চ্যাট';
+      return onlineCount > 0 ? '$onlineCount জন অনলাইন' : (isCustomGroup ? 'গ্রুপ চ্যাট' : 'কমিউনিটি চ্যাট');
     }
     if (peerTyping) return 'টাইপ করছে...';
     if (peer.isEmpty) return '';
