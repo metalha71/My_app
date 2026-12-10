@@ -5,6 +5,7 @@ on:
     branches: [ main ]
     paths:
       - '*.zip'
+      - '.github/workflows/replace-from-upcoming.yml'
   workflow_dispatch:
 
 permissions:
@@ -35,7 +36,6 @@ jobs:
             exit 1
           fi
 
-          # Reject unsafe archive paths before extraction.
           if unzip -Z1 "${ZIP_FILE}" | grep -E '(^/|(^|/)\.\.(/|$))'; then
             echo "ZIP contains an unsafe path."
             exit 1
@@ -50,9 +50,10 @@ jobs:
             exit 1
           fi
 
+          # Keep GitHub workflows and automation files outside ZIP replacement.
           rsync -a --delete \
             --exclude='.git/' \
-            --exclude='.github/workflows/replace-from-upcoming.yml' \
+            --exclude='.github/' \
             "${TEMP_DIR}/" "${GITHUB_WORKSPACE}/"
 
       - name: Commit replacement to main
