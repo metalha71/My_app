@@ -557,6 +557,41 @@ def send_group_message(group_id: int, body: ChatMessage, authorization: Optional
     send_push_to_users([x["user_id"] for x in member_rows],group_name,text or "নতুন মিডিয়া মেসেজ",{"type":"group","group_id":group_id})
     return {"status":"ok","message_id":cur.lastrowid}
 
+@app.get("/api/chats")
+def list_chats(authorization: Optional[str]=Header(default=None)):
+    uid = current_user_id(authorization)
+    with db() as con:
+        rows = con.execute("""SELECT u.id,u.identifier,
+            COALESCE(p.display_name,'') display_name,COALESCE(p.avatar_url,'') avatar_url,
+            (SELECT m.body FROM messages m WHERE m.room='dm' AND
+                ((m.sender_id=? AND m.receiver_id=u.id) OR (m.sender_id=u.id AND m.receiver_id=?))
+                ORDER BY m.id DESC LIMIT 1) last_body,
+            (SELECT m.media_type FROM messages m WHERE m.room='dm' AND
+                ((m.sender_id=? AND m.receiver_id=u.id) OR (m.sender_id=u.id AND m.receiver_id=?))
+                ORDER BY m.id DESC LIMIT 1) last_media_type,
+            (SELECT m.created_at FROM messages m WHERE m.room='dm' AND
+                ((m.sender_id=? AND m.receiver_id=u.id) OR (m.sender_id=u.id AND m.receiver_id=?))
+                ORDER BY m.id DESC LIMIT 1) last_created_at,
+            (SELECT m.sender_id FROM messages m WHERE m.room='dm' AND
+                ((m.sender_id=? AND m.receiver_id=u.id) OR (m.sender_id=u.id AND m.receiver_id=?))
+                ORDER BY m.id DESC LIMIT 1) last_sender_id
+            FROM users u LEFT JOIN profiles p ON p.user_id=u.id
+            WHERE u.id!=? AND u.banned=0 AND EXISTS(
+                SELECT 1 FROM messages m WHERE m.room='dm' AND
+                ((m.sender_id=? AND m.receiver_id=u.id) OR (m.sender_id=u.id AND m.receiver_id=?)))
+            ORDER BY COALESCE(last_created_at,0) DESC LIMIT 200""",
+            (uid,uid,uid,uid,uid,uid,uid,uid,uid,uid,uid)).fetchall()
+    chats = []
+    for row in rows:
+        item = dict(row)
+        if item.get("last_body") is not None:
+            item["last_message"] = {"body":item["last_body"],"media_type":item["last_media_type"],
+                "created_at":item["last_created_at"],"sender_id":item["last_sender_id"]}
+        else:
+            item["last_message"] = None
+        chats.append(item)
+    return {"chats":chats,"group":None,"retention":{"group_hours":24,"dm_days":30}}
+
 @app.get("/api/users")
 def list_users(authorization: Optional[str]=Header(default=None)):
     uid = current_user_id(authorization)
