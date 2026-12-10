@@ -1,10 +1,10 @@
-name: Replace project from upcoming ZIP
+name: Replace project from root ZIP
 
 on:
   push:
     branches: [ main ]
     paths:
-      - 'upcoming/*.zip'
+      - '*.zip'
   workflow_dispatch:
 
 permissions:
@@ -12,7 +12,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: replace-from-upcoming
+  group: replace-from-root-zip
   cancel-in-progress: false
 
 jobs:
@@ -25,25 +25,33 @@ jobs:
           ref: main
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract and replace repository files
+      - name: Validate, extract and replace project files
         shell: bash
         run: |
           set -euo pipefail
-          ZIP_FILE="$(find upcoming -maxdepth 1 -type f -iname '*.zip' | sort | tail -n 1)"
+          ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' | sort | tail -n 1)"
           if [ -z "${ZIP_FILE}" ]; then
-            echo "No ZIP file found in upcoming/"
+            echo "No ZIP file found in the repository root."
             exit 1
           fi
+
+          # Reject unsafe archive paths before extraction.
+          if unzip -Z1 "${ZIP_FILE}" | grep -E '(^/|(^|/)\.\.(/|$))'; then
+            echo "ZIP contains an unsafe path."
+            exit 1
+          fi
+
           TEMP_DIR="${RUNNER_TEMP}/fairy-tail-upload"
           mkdir -p "${TEMP_DIR}"
           unzip -q "${ZIP_FILE}" -d "${TEMP_DIR}"
+
           if [ ! -f "${TEMP_DIR}/pubspec.yaml" ] || [ ! -f "${TEMP_DIR}/main.py" ]; then
-            echo "ZIP root must contain pubspec.yaml and main.py"
+            echo "ZIP root must directly contain pubspec.yaml and main.py."
             exit 1
           fi
+
           rsync -a --delete \
             --exclude='.git/' \
-            --exclude='upcoming/' \
             --exclude='.github/workflows/replace-from-upcoming.yml' \
             "${TEMP_DIR}/" "${GITHUB_WORKSPACE}/"
 
@@ -56,10 +64,10 @@ jobs:
           git add -A
           if git diff --cached --quiet; then
             echo "No repository changes detected."
-            exit 0
+          else
+            git commit -m "Automatically replace project from uploaded root ZIP"
+            git push origin main
           fi
-          git commit -m "Automatically replace project from upcoming ZIP"
-          git push origin main
 
       - name: Start APK build
         env:
