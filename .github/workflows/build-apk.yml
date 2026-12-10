@@ -19,7 +19,6 @@ jobs:
       - name: Generate Android project files
         run: flutter create --platforms=android --org com.fairytail.community .
       - name: Configure permanent Android release signing
-        id: signing
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -28,37 +27,16 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          mkdir -p android/app
-          if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" && -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
-            echo "first_run=false" >> "$GITHUB_OUTPUT"
-          elif [[ -z "$ANDROID_KEYSTORE_BASE64" && -z "$ANDROID_KEYSTORE_PASSWORD" && -z "$ANDROID_KEY_ALIAS" && -z "$ANDROID_KEY_PASSWORD" ]]; then
-            STORE_PASS="$(openssl rand -hex 24)"
-            KEY_PASS="$(openssl rand -hex 24)"
-            ALIAS="fairy-tail-upload"
-            keytool -genkeypair -v -keystore android/app/upload-keystore.jks -storetype JKS -storepass "$STORE_PASS" -keypass "$KEY_PASS" -alias "$ALIAS" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=FAIRY TAIL, OU=Mobile, O=FAIRY TAIL, L=Dhaka, ST=Dhaka, C=BD"
-            mkdir -p signing-key
-            base64 -w0 android/app/upload-keystore.jks > signing-key/keystore.base64
-            {
-              echo "ANDROID_KEYSTORE_PASSWORD=$STORE_PASS"
-              echo "ANDROID_KEY_ALIAS=$ALIAS"
-              echo "ANDROID_KEY_PASSWORD=$KEY_PASS"
-            } > signing-key/credentials.txt
-            echo "first_run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ERROR: Android signing secrets are incomplete. Set all four repository secrets." >&2
+          if [[ -z "$ANDROID_KEYSTORE_BASE64" || -z "$ANDROID_KEYSTORE_PASSWORD" || -z "$ANDROID_KEY_ALIAS" || -z "$ANDROID_KEY_PASSWORD" ]]; then
+            echo "ERROR: Configure all four Android signing secrets in GitHub before building." >&2
             exit 1
           fi
+          mkdir -p android/app
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
           echo "ANDROID_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/app/upload-keystore.jks" >> "$GITHUB_ENV"
-          if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
-            echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
-          else
-            echo "ANDROID_KEYSTORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
-          fi
+          echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
           cat >> android/app/build.gradle.kts <<'GRADLE'
           android {
               signingConfigs {
@@ -210,11 +188,3 @@ jobs:
           name: FAIRY-TAIL-APK
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
-      - name: Save first-run signing key securely for owner setup
-        if: steps.signing.outputs.first_run == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: FAIRY-TAIL-SIGNING-SETUP
-          path: signing-key/
-          if-no-files-found: error
-          retention-days: 90
