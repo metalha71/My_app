@@ -5,10 +5,12 @@ import 'api.dart';
 import 'call_page.dart';
 import 'chat_page.dart';
 import 'glass.dart';
+import 'local_store.dart';
 import 'picker.dart';
 import 'profile.dart';
 import 'push.dart';
 import 'settings.dart';
+import 'update_gate.dart';
 import 'util.dart';
 
 final ValueNotifier<int> totalUnread = ValueNotifier<int>(0);
@@ -45,6 +47,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     PinStore.load();
+    UpdateChecker.check();
     setupPushNotifications();
     _callPoll = Timer.periodic(const Duration(seconds: 3), (_) => _checkIncoming());
   }
@@ -83,7 +86,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           kind: (c['kind'] ?? 'audio').toString(),
         ),
       ));
-      ActiveCall.busy = false;
+      ActiveCall.busy = CallSession.I.active;
     } catch (_) {}
   }
 
@@ -286,6 +289,7 @@ class _ChatsTabState extends State<ChatsTab> {
               Navigator.pop(ctx);
               try {
                 await Api.delete('/api/chat/dm/$id/clear');
+                await LocalStore.clearRoom(LocalStore.roomKey(group: false, peerId: id));
                 await load();
               } catch (e) {
                 if (mounted) toast(context, e.toString());

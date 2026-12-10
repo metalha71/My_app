@@ -1,30 +1,578 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'api.dart';
 import 'glass.dart';
 import 'native.dart';
+import 'push.dart';
 import 'sounds.dart';
 import 'util.dart';
 
-/// Only one call screen at a time.
+/// True while a call (or the incoming-call screen) is active, so no second call can start.
 class ActiveCall {
   static bool busy = false;
 }
 
-Future<void> openCall(BuildContext context, {required int peerId, required String peerName, String avatarUrl = '', String kind = 'audio'}) async {
-  if (ActiveCall.busy) return;
-  ActiveCall.busy = true;
-  try {
-    await Navigator.of(context).push(PageRouteBuilder<void>(
-      opaque: false,
-      barrierColor: null,
-      pageBuilder: (_, __, ___) => CallPage(peerId: peerId, peerName: peerName, avatarUrl: avatarUrl, incoming: false, kind: kind),
-    ));
-  } finally {
-    ActiveCall.busy = false;
+double _num(dynamic v) {
+  if (v is num) return v.toDouble();
+  return double.tryParse(v?.toString() ?? '') ?? 0;
+}
+
+// =====================================================================================
+//  CallSession: the call itself. It lives outside any screen, so you can minimise the call,
+//  chat inside the app, or even close the app window and the call keeps going.
+// =====================================================================================
+class CallSession extends ChangeNotifier {
+  static final CallSession I = CallSession();
+
+  bool active = false;
+  int peerId = 0;
+  String peerName = '';
+  String avatarUrl = '';
+  bool incoming = false;
+  String kind = 'audio';
+  String? callId;
+
+  String status = '';
+  bool connected = false;
+  bool reconnecting = false;
+  int seconds = 0;
+  bool muted = false;
+  bool speaker = false;
+  bool camOn = false;
+  bool screenOn = false;
+  bool frontCam = true;
+  bool remoteVideo = false;
+  bool remoteScreen = false;
+  int bars = 4;
+  bool ending = false;
+  bool fullscreenOpen = false;
+
+  RTCPeerConnection? pc;
+  MediaStream? local;
+  MediaStream? vStream;
+  RTCRtpSender? vSender;
+  final RTCVideoRenderer localR = RTCVideoRenderer();
+  final RTCVideoRenderer remoteR = RTCVideoRenderer();
+  bool _renderersReady = false;
+
+  int _lastEventId = 0;
+  Timer? _pollTimer;
+  Timer? _clockTimer;
+  Timer? _ringTimeout;
+  Timer? _statsTimer;
+  Timer? _reconnectTimer;
+  Timer? _restartTimer;
+  bool _remoteSet = false;
+  bool _polling = false;
+  bool _iceBad = false;
+  bool _pollBad = false;
+  int _pollFailSince = 0;
+  int _connectedAtMs = 0;
+  bool _ringing = false;
+  double _prevLost = 0;
+  double _prevRecv = 0;
+  final List<RTCIceCandidate> _pendingIce = [];
+
+  void _ping() => notifyListeners();
+
+  void _setStatus(String s) {
+    status = s;
+    _updateNotification();
+    notifyListeners();
   }
+
+  void _updateNotification() {
+    final text = reconnecting ? 'রিকানেক্টিং...' : (connected ? (kind == 'video' ? 'ভিডিও কল চলছে' : 'ভয়েস কল চলছে') : status);
+    Native.startCallService(peerName, text, connected ? _connectedAtMs : 0);
+  }
+
+  Future<void> begin({required int peerId, required String name, String avatar = '', required String kind, bool incoming = false, String? callId}) async {
+    if (active) return;
+    active = true;
+    ActiveCall.busy = true;
+    this.peerId = peerId;
+    peerName = name;
+    avatarUrl = avatar;
+    this.kind = kind;
+    this.incoming = incoming;
+    this.callId = callId;
+    status = incoming ? 'কানেক্টিং...' : 'কলিং...';
+    connected = false;
+    reconnecting = false;
+    seconds = 0;
+    muted = false;
+    speaker = kind == 'video';
+    camOn = false;
+    screenOn = false;
+    frontCam = true;
+    remoteVideo = false;
+    remoteScreen = false;
+    bars = 4;
+    ending = false;
+    _lastEventId = 0;
+    _remoteSet = false;
+    _iceBad = false;
+    _pollBad = false;
+    _pollFailSince = 0;
+    _ringing = false;
+    _pendingIce.clear();
+    notifyListeners();
+    unawaited(_start());
+  }
+
+  Future<void> _sendEvent(String type, Map<String, dynamic> payload) async {
+    final id = callId;
+    if (id == null) return;
+    try {
+      await Api.post('/api/calls/$id/events', {'event_type': type, 'payload': payload});
+    } catch (_) {}
+  }
+
+  void _sendState() => _sendEvent('state', {'video': camOn || screenOn, 'screen': screenOn});
+
+  Future<void> _start() async {
+    try {
+      if (!_renderersReady) {
+        await localR.initialize();
+        await remoteR.initialize();
+        _renderersReady = true;
+      }
+      final cfg = await Api.get('/api/calls/config');
+      final ice = ((cfg['ice_servers'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+
+      // communication mode: lets the phone really switch between the ear speaker and the loudspeaker
+      try {
+        await Helper.setAndroidAudioConfiguration(AndroidAudioConfiguration.communication);
+      } catch (_) {}
+
+      local = await navigator.mediaDevices.getUserMedia({
+        'audio': {'echoCancellation': true, 'noiseSuppression': true, 'autoGainControl': true},
+        'video': false,
+      });
+      pc = await createPeerConnection({'iceServers': ice, 'sdpSemantics': 'unified-plan'});
+      for (final t in local!.getAudioTracks()) {
+        await pc!.addTrack(t, local!);
+      }
+      pc!.onIceCandidate = (RTCIceCandidate c) {
+        if (c.candidate == null || c.candidate!.isEmpty) return;
+        _sendEvent('ice', {'candidate': c.candidate, 'sdpMid': c.sdpMid, 'sdpMLineIndex': c.sdpMLineIndex});
+      };
+      pc!.onIceConnectionState = _onIceState;
+      pc!.onTrack = (RTCTrackEvent e) {
+        if (e.track.kind == 'video' && e.streams.isNotEmpty) {
+          remoteR.srcObject = e.streams.first;
+          remoteVideo = true;
+          _ping();
+        }
+      };
+
+      await Native.startCallService(peerName, status, 0);
+      try {
+        await Helper.setSpeakerphoneOn(speaker);
+      } catch (_) {}
+
+      if (kind == 'video') await openCamera(negotiate: false);
+
+      if (incoming) {
+        await Api.patch('/api/calls/$callId', {'status': 'accepted'});
+      } else {
+        final res = await Api.post('/api/calls/$peerId?kind=$kind');
+        callId = res['call_id'].toString();
+        _ringing = res['callee_online'] == true;
+        _setStatus(_ringing ? 'রিং হচ্ছে...' : 'কলিং...');
+        final offer = await pc!.createOffer({'offerToReceiveAudio': 1, 'offerToReceiveVideo': 1});
+        await pc!.setLocalDescription(offer);
+        await _sendEvent('offer', {'sdp': offer.sdp, 'type': offer.type});
+        Sfx.playRingback();
+        _ringTimeout = Timer(const Duration(seconds: 55), () {
+          if (!connected) end('উত্তর দেয়নি', hangup: true);
+        });
+      }
+      _pollTimer = Timer.periodic(const Duration(milliseconds: 1000), (_) => _poll());
+      _poll();
+    } catch (e) {
+      final msg = e is ApiException ? e.message : 'কল শুরু করা যায়নি। মাইক্রোফোন পারমিশন দিয়েছ কি?';
+      await end(msg, hangup: callId != null);
+    }
+  }
+
+  // ---- signalling
+  Future<void> _poll() async {
+    if (_polling || ending || callId == null) return;
+    _polling = true;
+    try {
+      final r = await Api.get('/api/calls/$callId/events?after_id=$_lastEventId');
+      _pollBad = false;
+      _pollFailSince = 0;
+      final events = (r['events'] as List?) ?? [];
+      for (final raw in events) {
+        final e = Map<String, dynamic>.from(raw as Map);
+        _lastEventId = asInt(e['id']);
+        await _handleEvent(e);
+      }
+      final st = r['call_status']?.toString() ?? '';
+      if (st == 'rejected') {
+        await end('কল রিজেক্ট করা হয়েছে');
+        return;
+      } else if (st == 'ended' || st == 'missed') {
+        await end(connected ? 'কল শেষ' : 'কল শেষ হয়েছে');
+        return;
+      } else if (!incoming && !connected && st == 'ringing') {
+        if (r['ringing'] == true && !_ringing) {
+          _ringing = true;
+          _setStatus('রিং হচ্ছে...');
+        }
+      } else if (st == 'accepted' && !connected && !incoming) {
+        _setStatus('কানেক্টিং...');
+      }
+      _refreshReconnectState();
+    } catch (_) {
+      // our own internet is probably gone
+      if (connected) {
+        _pollFailSince = _pollFailSince == 0 ? DateTime.now().millisecondsSinceEpoch : _pollFailSince;
+        if (DateTime.now().millisecondsSinceEpoch - _pollFailSince > 2500) {
+          _pollBad = true;
+          _refreshReconnectState();
+        }
+      }
+    } finally {
+      _polling = false;
+    }
+  }
+
+  Future<void> _handleEvent(Map<String, dynamic> e) async {
+    final type = e['event_type'];
+    final data = e['payload'] is Map ? Map<String, dynamic>.from(e['payload'] as Map) : <String, dynamic>{};
+    final peer = pc;
+    if (peer == null) return;
+    if (type == 'offer') {
+      await peer.setRemoteDescription(RTCSessionDescription(data['sdp']?.toString(), 'offer'));
+      _remoteSet = true;
+      final answer = await peer.createAnswer({'offerToReceiveAudio': 1, 'offerToReceiveVideo': 1});
+      await peer.setLocalDescription(answer);
+      await _sendEvent('answer', {'sdp': answer.sdp, 'type': answer.type});
+      await _flushIce();
+    } else if (type == 'answer') {
+      try {
+        await peer.setRemoteDescription(RTCSessionDescription(data['sdp']?.toString(), 'answer'));
+        _remoteSet = true;
+        await _flushIce();
+      } catch (_) {}
+    } else if (type == 'ice') {
+      final c = RTCIceCandidate(data['candidate']?.toString(), data['sdpMid']?.toString(), data['sdpMLineIndex'] is int ? data['sdpMLineIndex'] as int : asInt(data['sdpMLineIndex']));
+      if (_remoteSet) {
+        try {
+          await peer.addCandidate(c);
+        } catch (_) {}
+      } else {
+        _pendingIce.add(c);
+      }
+    } else if (type == 'state') {
+      remoteVideo = data['video'] == true;
+      remoteScreen = data['screen'] == true;
+      _ping();
+    }
+  }
+
+  Future<void> _flushIce() async {
+    final peer = pc;
+    if (peer == null) return;
+    for (final c in List<RTCIceCandidate>.from(_pendingIce)) {
+      try {
+        await peer.addCandidate(c);
+      } catch (_) {}
+    }
+    _pendingIce.clear();
+  }
+
+  Future<void> _renegotiate({bool restart = false}) async {
+    final peer = pc;
+    if (peer == null || ending) return;
+    for (int i = 0; i < 20 && peer.signalingState != RTCSignalingState.RTCSignalingStateStable; i++) {
+      await Future.delayed(const Duration(milliseconds: 150));
+    }
+    try {
+      final offer = await peer.createOffer({'offerToReceiveAudio': 1, 'offerToReceiveVideo': 1, if (restart) 'iceRestart': true});
+      await peer.setLocalDescription(offer);
+      await _sendEvent('offer', {'sdp': offer.sdp, 'type': offer.type});
+    } catch (_) {}
+  }
+
+  // ---- connection state, reconnect, network quality
+  void _onIceState(RTCIceConnectionState s) {
+    if (s == RTCIceConnectionState.RTCIceConnectionStateConnected || s == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+      _iceBad = false;
+      if (!connected) {
+        _onConnected();
+      } else {
+        _refreshReconnectState();
+      }
+    } else if (s == RTCIceConnectionState.RTCIceConnectionStateDisconnected || s == RTCIceConnectionState.RTCIceConnectionStateFailed) {
+      if (connected) {
+        _iceBad = true;
+        _refreshReconnectState();
+      } else if (s == RTCIceConnectionState.RTCIceConnectionStateFailed) {
+        end('কানেকশন ফেইল হয়েছে', hangup: true);
+      }
+    }
+  }
+
+  void _refreshReconnectState() {
+    final bad = connected && (_iceBad || _pollBad);
+    if (bad && !reconnecting) {
+      reconnecting = true;
+      bars = 1;
+      _updateNotification();
+      notifyListeners();
+      // no network for a whole minute: the call ends by itself
+      _reconnectTimer?.cancel();
+      _reconnectTimer = Timer(const Duration(seconds: 60), () => end('নেটওয়ার্ক নেই, কল শেষ হয়েছে', hangup: true));
+      // the caller keeps trying a fresh ICE negotiation
+      _restartTimer?.cancel();
+      if (!incoming) {
+        _restartTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+          if (reconnecting && !_pollBad) _renegotiate(restart: true);
+        });
+      }
+    } else if (!bad && reconnecting) {
+      reconnecting = false;
+      _reconnectTimer?.cancel();
+      _restartTimer?.cancel();
+      _updateNotification();
+      notifyListeners();
+    }
+  }
+
+  void _onConnected() {
+    if (connected || ending) return;
+    connected = true;
+    _connectedAtMs = DateTime.now().millisecondsSinceEpoch;
+    _ringTimeout?.cancel();
+    Sfx.stopRing();
+    Sfx.callConnect();
+    try {
+      Helper.setSpeakerphoneOn(speaker);
+    } catch (_) {}
+    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      seconds++;
+      notifyListeners();
+    });
+    _statsTimer = Timer.periodic(const Duration(seconds: 2), (_) => _sampleStats());
+    _setStatus('কানেক্টেড');
+    _sendState();
+  }
+
+  Future<void> _sampleStats() async {
+    final peer = pc;
+    if (peer == null || ending) return;
+    try {
+      final reports = await peer.getStats();
+      double rtt = -1;
+      double lost = 0;
+      double recv = 0;
+      for (final r in reports) {
+        final v = r.values;
+        if (r.type == 'candidate-pair' && (v['nominated'] == true || v['state'] == 'succeeded')) {
+          final x = _num(v['currentRoundTripTime']);
+          if (x > 0) rtt = x;
+        } else if (r.type == 'inbound-rtp' && (v['kind'] == 'audio' || v['mediaType'] == 'audio')) {
+          lost = _num(v['packetsLost']);
+          recv = _num(v['packetsReceived']);
+        }
+      }
+      final dLost = math.max(0.0, lost - _prevLost);
+      final dRecv = math.max(0.0, recv - _prevRecv);
+      _prevLost = lost;
+      _prevRecv = recv;
+      final loss = (dLost + dRecv) > 0 ? dLost / (dLost + dRecv) : 0.0;
+      var b = 4;
+      if (rtt > .6) {
+        b = math.min(b, 2);
+      } else if (rtt > .3) {
+        b = math.min(b, 3);
+      }
+      if (loss > .10) {
+        b = math.min(b, 1);
+      } else if (loss > .05) {
+        b = math.min(b, 2);
+      } else if (loss > .02) {
+        b = math.min(b, 3);
+      }
+      if (reconnecting) b = 1;
+      if (b != bars) {
+        bars = b;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  // ---- camera / screen share
+  Future<void> openCamera({bool negotiate = true}) async {
+    try {
+      final s = await navigator.mediaDevices.getUserMedia({
+        'audio': false,
+        'video': {'facingMode': frontCam ? 'user' : 'environment', 'width': {'ideal': 960}, 'height': {'ideal': 540}, 'frameRate': {'ideal': 24}},
+      });
+      await _attachVideo(s, screen: false, negotiate: negotiate);
+    } catch (_) {
+      lastError = 'ক্যামেরা চালু করা যায়নি। ক্যামেরা পারমিশন দিয়েছ কি?';
+      notifyListeners();
+    }
+  }
+
+  Future<void> openScreen() async {
+    try {
+      final s = await navigator.mediaDevices.getDisplayMedia({'video': {'frameRate': {'ideal': 15}}, 'audio': false});
+      await _attachVideo(s, screen: true);
+    } catch (_) {
+      lastError = 'স্ক্রিন শেয়ার শুরু করা যায়নি।';
+      notifyListeners();
+    }
+  }
+
+  String? lastError;
+
+  Future<void> _attachVideo(MediaStream s, {required bool screen, bool negotiate = true}) async {
+    await stopVideo(negotiate: false, notify: false);
+    final tracks = s.getVideoTracks();
+    if (tracks.isEmpty || pc == null) return;
+    final track = tracks.first;
+    vStream = s;
+    if (screen) {
+      track.onEnded = () {
+        if (screenOn) stopVideo();
+      };
+    }
+    vSender = await pc!.addTrack(track, s);
+    localR.srcObject = s;
+    camOn = !screen;
+    screenOn = screen;
+    notifyListeners();
+    if (negotiate) await _renegotiate();
+    _sendState();
+  }
+
+  Future<void> stopVideo({bool negotiate = true, bool notify = true}) async {
+    final sender = vSender;
+    vSender = null;
+    if (sender != null) {
+      try {
+        await pc?.removeTrack(sender);
+      } catch (_) {}
+    }
+    try {
+      vStream?.getTracks().forEach((t) => t.stop());
+      await vStream?.dispose();
+    } catch (_) {}
+    vStream = null;
+    localR.srcObject = null;
+    camOn = false;
+    screenOn = false;
+    notifyListeners();
+    if (negotiate && sender != null) await _renegotiate();
+    if (notify) _sendState();
+  }
+
+  Future<void> toggleCamera() async => camOn ? stopVideo() : openCamera();
+  Future<void> toggleScreen() async => screenOn ? stopVideo() : openScreen();
+
+  Future<void> flipCamera() async {
+    final tracks = vStream?.getVideoTracks() ?? <MediaStreamTrack>[];
+    if (tracks.isEmpty || !camOn) return;
+    try {
+      await Helper.switchCamera(tracks.first);
+      frontCam = !frontCam;
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  void toggleMute() {
+    muted = !muted;
+    for (final t in local?.getAudioTracks() ?? <MediaStreamTrack>[]) {
+      t.enabled = !muted;
+    }
+    notifyListeners();
+  }
+
+  Future<void> toggleSpeaker() async {
+    speaker = !speaker;
+    notifyListeners();
+    try {
+      await Helper.setSpeakerphoneOn(speaker);
+    } catch (_) {}
+  }
+
+  // ---- end
+  Future<void> end(String message, {bool hangup = false}) async {
+    if (ending || !active) return;
+    ending = true;
+    status = message;
+    _pollTimer?.cancel();
+    _clockTimer?.cancel();
+    _ringTimeout?.cancel();
+    _statsTimer?.cancel();
+    _reconnectTimer?.cancel();
+    _restartTimer?.cancel();
+    reconnecting = false;
+    Sfx.stopRing();
+    if (connected) Sfx.callEnd();
+    notifyListeners();
+    if (hangup && callId != null) {
+      try {
+        await Api.patch('/api/calls/$callId', {'status': 'ended'});
+      } catch (_) {}
+    }
+    try {
+      await stopVideo(negotiate: false, notify: false);
+    } catch (_) {}
+    try {
+      local?.getTracks().forEach((t) => t.stop());
+      await local?.dispose();
+    } catch (_) {}
+    try {
+      await pc?.close();
+    } catch (_) {}
+    local = null;
+    pc = null;
+    await Native.setCallActive(false);
+    await Native.stopCallService();
+    if (Native.inPip.value) await Native.exitPip();
+    await Future.delayed(const Duration(milliseconds: 900));
+    active = false;
+    ActiveCall.busy = false;
+    connected = false;
+    notifyListeners();
+  }
+
+  void setFullscreen(bool open) {
+    fullscreenOpen = open;
+    Native.setCallActive(open && active);
+    notifyListeners();
+  }
+}
+
+/// Starts a call and opens the call screen.
+Future<void> openCall(BuildContext context, {required int peerId, required String peerName, String avatarUrl = '', String kind = 'audio'}) async {
+  final s = CallSession.I;
+  if (s.active || ActiveCall.busy) {
+    openCallScreen();
+    return;
+  }
+  await s.begin(peerId: peerId, name: peerName, avatar: avatarUrl, kind: kind);
+  openCallScreen();
+}
+
+/// Opens (or returns to) the full call screen.
+void openCallScreen() {
+  final s = CallSession.I;
+  if (!s.active || s.fullscreenOpen) return;
+  final nav = appNavKey.currentState;
+  if (nav == null) return;
+  s.setFullscreen(true);
+  nav.push(MaterialPageRoute(fullscreenDialog: true, builder: (_) => const CallPage())).whenComplete(() => s.setFullscreen(false));
 }
 
 // ------------------------------------------------------------------ incoming call screen
@@ -48,18 +596,16 @@ class _IncomingCallPageState extends State<IncomingCallPage> {
   @override
   void initState() {
     super.initState();
-    _startIncomingAlert();
+    cancelCallNotification();
+    _ring();
     _watch = Timer.periodic(const Duration(milliseconds: 1500), (_) => _check());
   }
 
-  Future<void> _startIncomingAlert() async {
-    // Android ringer mode: 0=silent, 1=vibrate, 2=normal.
-    final mode = await Native.getRingerMode();
-    if (!mounted || _done) return;
-    if (mode == 2) {
-      Sfx.playRingtone();
-    }
-    if (mode == 1 || mode == 2) {
+  Future<void> _ring() async {
+    // ringer switch: 0 silent, 1 vibrate only, 2 normal
+    final mode = await Native.ringerMode();
+    if (mode >= 2) Sfx.playRingtone();
+    if (mode >= 1) {
       HapticFeedback.heavyImpact();
       _vibe = Timer.periodic(const Duration(milliseconds: 1400), (_) => HapticFeedback.vibrate());
     }
@@ -93,14 +639,13 @@ class _IncomingCallPageState extends State<IncomingCallPage> {
     if (mounted) Navigator.of(context).pop();
   }
 
-  void _accept() {
+  Future<void> _accept() async {
     _done = true;
     Sfx.stopRing();
-    Navigator.of(context).pushReplacement(PageRouteBuilder<void>(
-      opaque: false,
-      barrierColor: null,
-      pageBuilder: (_, __, ___) => CallPage(peerId: widget.peerId, peerName: widget.peerName, avatarUrl: widget.avatarUrl, incoming: true, callId: widget.callId, kind: widget.kind),
-    ));
+    final nav = Navigator.of(context);
+    nav.pop();
+    await CallSession.I.begin(peerId: widget.peerId, name: widget.peerName, avatar: widget.avatarUrl, kind: widget.kind, incoming: true, callId: widget.callId);
+    openCallScreen();
   }
 
   @override
@@ -115,7 +660,7 @@ class _IncomingCallPageState extends State<IncomingCallPage> {
             const SizedBox(height: 56),
             Text(video ? 'ভিডিও কল' : 'ভয়েস কল', style: TextStyle(color: p.muted, letterSpacing: 1.4, fontSize: 13)),
             const Spacer(),
-            _PulsingAvatar(url: widget.avatarUrl, name: widget.peerName),
+            PulsingAvatar(url: widget.avatarUrl, name: widget.peerName),
             const SizedBox(height: 22),
             Text(widget.peerName, style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: p.text)),
             const SizedBox(height: 8),
@@ -124,8 +669,8 @@ class _IncomingCallPageState extends State<IncomingCallPage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(46, 0, 46, 56),
               child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                _CallBtn(icon: Icons.call_end_rounded, label: 'রিজেক্ট', color: p.danger, size: 70, onTap: _decline),
-                _CallBtn(icon: video ? Icons.videocam_rounded : Icons.call_rounded, label: 'রিসিভ', color: p.success, size: 70, onTap: _accept),
+                CallBtn(icon: Icons.call_end_rounded, label: 'রিজেক্ট', color: p.danger, size: 70, onTap: _decline),
+                CallBtn(icon: video ? Icons.videocam_rounded : Icons.call_rounded, label: 'রিসিভ', color: p.success, size: 70, onTap: _accept),
               ]),
             ),
           ]),
@@ -135,14 +680,14 @@ class _IncomingCallPageState extends State<IncomingCallPage> {
   }
 }
 
-class _CallBtn extends StatelessWidget {
+class CallBtn extends StatelessWidget {
   final IconData icon;
   final String label;
   final Color? color;
   final bool active;
   final double size;
   final VoidCallback onTap;
-  const _CallBtn({required this.icon, required this.label, required this.onTap, this.color, this.active = false, this.size = 56});
+  const CallBtn({super.key, required this.icon, required this.label, required this.onTap, this.color, this.active = false, this.size = 56});
 
   @override
   Widget build(BuildContext context) {
@@ -170,15 +715,15 @@ class _CallBtn extends StatelessWidget {
   }
 }
 
-class _PulsingAvatar extends StatefulWidget {
+class PulsingAvatar extends StatefulWidget {
   final String url;
   final String name;
-  const _PulsingAvatar({required this.url, required this.name});
+  const PulsingAvatar({super.key, required this.url, required this.name});
   @override
-  State<_PulsingAvatar> createState() => _PulsingAvatarState();
+  State<PulsingAvatar> createState() => _PulsingAvatarState();
 }
 
-class _PulsingAvatarState extends State<_PulsingAvatar> with SingleTickerProviderStateMixin {
+class _PulsingAvatarState extends State<PulsingAvatar> with SingleTickerProviderStateMixin {
   late final AnimationController c = AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat();
   @override
   void dispose() {
@@ -208,596 +753,127 @@ class _PulsingAvatarState extends State<_PulsingAvatar> with SingleTickerProvide
   }
 }
 
-// ------------------------------------------------------------------ active call (audio / video / screen share)
-class CallPage extends StatefulWidget {
-  final int peerId;
-  final String peerName;
-  final String avatarUrl;
-  final bool incoming;
-  final String? callId;
-  final String kind;
-  const CallPage({super.key, required this.peerId, required this.peerName, required this.avatarUrl, required this.incoming, this.callId, this.kind = 'audio'});
+/// Four rising bars, like phone signal.
+class SignalBars extends StatelessWidget {
+  final int bars;
+  final Color color;
+  const SignalBars({super.key, required this.bars, required this.color});
 
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 24,
+      height: 18,
+      child: Row(crossAxisAlignment: CrossAxisAlignment.end, mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+        for (int i = 0; i < 4; i++)
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 300),
+            width: 4,
+            height: 5.0 + i * 4,
+            decoration: BoxDecoration(borderRadius: BorderRadius.circular(2), color: i < bars ? color : alpha(color, .28)),
+          ),
+      ]),
+    );
+  }
+}
+
+// ------------------------------------------------------------------ full call screen
+class CallPage extends StatefulWidget {
+  const CallPage({super.key});
   @override
   State<CallPage> createState() => _CallPageState();
 }
 
 class _CallPageState extends State<CallPage> {
-  RTCPeerConnection? pc;
-  MediaStream? local;
-  MediaStream? vStream;
-  RTCRtpSender? vSender;
-  final RTCVideoRenderer localR = RTCVideoRenderer();
-  final RTCVideoRenderer remoteR = RTCVideoRenderer();
-  String? callId;
-  int lastEventId = 0;
-  Timer? pollTimer;
-  Timer? clockTimer;
-  Timer? ringTimeout;
-  Timer? reconnectTimer;
-  Timer? reconnectAttemptTimer;
-  Timer? controlsTimer;
+  final CallSession s = CallSession.I;
   bool controlsVisible = true;
-  bool minimized = false;
-  int networkLevel = 0;
-  bool remoteSet = false;
-  bool polling = false;
-  bool finished = false;
-  bool muted = false;
-  bool speaker = false;
-  bool connected = false;
-  bool ringbackStarted = false;
-  bool camOn = false;
-  bool screenOn = false;
-  bool frontCam = true;
-  bool remoteVideo = false;
-  bool remoteScreen = false;
-  int seconds = 0;
-  String status = 'কানেক্ট হচ্ছে...';
-  final List<RTCIceCandidate> pendingIce = [];
+  Timer? _hideTimer;
+  bool _closing = false;
 
   @override
   void initState() {
     super.initState();
-    _boot();
-    _showControls();
-  }
-
-  Future<void> _boot() async {
-    try {
-      await localR.initialize();
-      await remoteR.initialize();
-    } catch (_) {}
-    await _start();
+    s.addListener(_onSession);
+    _armHide();
   }
 
   @override
   void dispose() {
-    pollTimer?.cancel();
-    clockTimer?.cancel();
-    ringTimeout?.cancel();
-    reconnectTimer?.cancel();
-    reconnectAttemptTimer?.cancel();
-    controlsTimer?.cancel();
-    Sfx.stopRing();
-    _cleanup();
-    try {
-      localR.dispose();
-      remoteR.dispose();
-    } catch (_) {}
+    s.removeListener(_onSession);
+    _hideTimer?.cancel();
     super.dispose();
   }
 
-  void _setStatus(String s) {
-    if (mounted) setState(() => status = s);
-  }
-
-  Future<void> _sendEvent(String type, Map<String, dynamic> payload) async {
-    final id = callId;
-    if (id == null) return;
-    try {
-      await Api.post('/api/calls/$id/events', {'event_type': type, 'payload': payload});
-    } catch (_) {}
-  }
-
-  void _sendState() {
-    _sendEvent('state', {'video': camOn || screenOn, 'screen': screenOn});
-  }
-
-  Future<void> _start() async {
-    try {
-      final cfg = await Api.get('/api/calls/config');
-      final ice = ((cfg['ice_servers'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
-      local = await navigator.mediaDevices.getUserMedia({
-        'audio': {'echoCancellation': true, 'noiseSuppression': true, 'autoGainControl': true},
-        'video': false,
-      });
-      pc = await createPeerConnection({'iceServers': ice, 'sdpSemantics': 'unified-plan'});
-      for (final t in local!.getAudioTracks()) {
-        await pc!.addTrack(t, local!);
-      }
-      pc!.onIceCandidate = (RTCIceCandidate c) {
-        if (c.candidate == null || c.candidate!.isEmpty) return;
-        _sendEvent('ice', {'candidate': c.candidate, 'sdpMid': c.sdpMid, 'sdpMLineIndex': c.sdpMLineIndex});
-      };
-      pc!.onIceConnectionState = (RTCIceConnectionState s) {
-        if (s == RTCIceConnectionState.RTCIceConnectionStateConnected || s == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
-          if (mounted) setState(() => networkLevel = 4);
-          _onConnected();
-        } else if (s == RTCIceConnectionState.RTCIceConnectionStateChecking) {
-          if (mounted) setState(() => networkLevel = 2);
-          if (connected) _beginReconnect();
-        } else if (s == RTCIceConnectionState.RTCIceConnectionStateDisconnected ||
-            s == RTCIceConnectionState.RTCIceConnectionStateFailed) {
-          if (mounted) setState(() => networkLevel = s == RTCIceConnectionState.RTCIceConnectionStateFailed ? 0 : 1);
-          _beginReconnect();
-        } else if (s == RTCIceConnectionState.RTCIceConnectionStateNew) {
-          if (mounted) setState(() => networkLevel = 1);
-        }
-      };
-      pc!.onTrack = (RTCTrackEvent e) {
-        if (e.track.kind == 'video' && e.streams.isNotEmpty) {
-          remoteR.srcObject = e.streams.first;
-          if (mounted) setState(() => remoteVideo = true);
-        }
-      };
-
-      // keep the microphone alive when the app is minimised, and allow auto Picture-in-Picture
-      await Native.startCallService(widget.peerName, widget.kind == 'video' ? 'ভিডিও কল চলছে' : 'ভয়েস কল চলছে');
-      await Native.setCallActive(true);
-      speaker = widget.kind == 'video';
-      await Native.setCallAudioRoute(speaker);
-
-      if (widget.kind == 'video') await _openCamera(negotiate: false);
-
-      if (widget.incoming) {
-        callId = widget.callId;
-        _setStatus('কানেক্ট হচ্ছে...');
-        await Api.patch('/api/calls/$callId', {'status': 'accepted'});
-      } else {
-        final res = await Api.post('/api/calls/${widget.peerId}?kind=${widget.kind}');
-        callId = res['call_id'].toString();
-        final offer = await pc!.createOffer({'offerToReceiveAudio': 1, 'offerToReceiveVideo': 1});
-        await pc!.setLocalDescription(offer);
-        await _sendEvent('offer', {'sdp': offer.sdp, 'type': offer.type});
-        final online = res['callee_online'] == true;
-        _setStatus(online ? 'রিং হচ্ছে...' : 'কলিং...');
-        Native.updateCallNotification(widget.peerName, online ? 'রিং হচ্ছে...' : 'কলিং...');
-        if (online) {
-          ringbackStarted = true;
-          Sfx.playRingback();
-        }
-        ringTimeout = Timer(const Duration(seconds: 55), () {
-          if (!connected) _finish('উত্তর দেয়নি', hangup: true);
-        });
-      }
-      pollTimer = Timer.periodic(const Duration(milliseconds: 1000), (_) => _poll());
-      _poll();
-    } catch (e) {
-      final msg = e is ApiException ? e.message : 'কল শুরু করা যায়নি। মাইক্রোফোন পারমিশন দিয়েছ কি?';
-      _finish(msg, hangup: callId != null);
-    }
-  }
-
-  Future<void> _poll() async {
-    if (polling || finished || callId == null) return;
-    polling = true;
-    try {
-      final r = await Api.get('/api/calls/$callId/events?after_id=$lastEventId');
-      final events = (r['events'] as List?) ?? [];
-      for (final raw in events) {
-        final e = Map<String, dynamic>.from(raw as Map);
-        lastEventId = asInt(e['id']);
-        await _handleEvent(e);
-      }
-      final st = r['call_status']?.toString() ?? '';
-      if (!widget.incoming && !connected && st == 'ringing') {
-        final online = r['peer_online'] == true;
-        final nextStatus = online ? 'রিং হচ্ছে...' : 'কলিং...';
-        if (status != nextStatus) {
-          _setStatus(nextStatus);
-          Native.updateCallNotification(widget.peerName, nextStatus);
-        }
-        if (online && !ringbackStarted) {
-          ringbackStarted = true;
-          Sfx.playRingback();
-        } else if (!online && ringbackStarted) {
-          ringbackStarted = false;
-          Sfx.stopRing();
-        }
-      }
-      if (st == 'rejected') {
-        _finish('কল রিজেক্ট করা হয়েছে');
-      } else if (st == 'ended' || st == 'missed') {
-        _finish(connected ? 'কল শেষ' : 'কল শেষ হয়েছে');
-      } else if (st == 'accepted' && !connected && !widget.incoming) {
-        _setStatus('কানেক্ট হচ্ছে...');
-        Native.updateCallNotification(widget.peerName, 'কানেক্ট হচ্ছে...');
-      }
-    } catch (_) {
-    } finally {
-      polling = false;
-    }
-  }
-
-  Future<void> _handleEvent(Map<String, dynamic> e) async {
-    final type = e['event_type'];
-    final data = e['payload'] is Map ? Map<String, dynamic>.from(e['payload'] as Map) : <String, dynamic>{};
-    final peer = pc;
-    if (peer == null) return;
-    if (type == 'offer') {
-      await peer.setRemoteDescription(RTCSessionDescription(data['sdp']?.toString(), 'offer'));
-      remoteSet = true;
-      final answer = await peer.createAnswer({'offerToReceiveAudio': 1, 'offerToReceiveVideo': 1});
-      await peer.setLocalDescription(answer);
-      await _sendEvent('answer', {'sdp': answer.sdp, 'type': answer.type});
-      await _flushIce();
-    } else if (type == 'answer') {
-      try {
-        await peer.setRemoteDescription(RTCSessionDescription(data['sdp']?.toString(), 'answer'));
-        remoteSet = true;
-        await _flushIce();
-      } catch (_) {}
-    } else if (type == 'ice') {
-      final c = RTCIceCandidate(data['candidate']?.toString(), data['sdpMid']?.toString(), data['sdpMLineIndex'] is int ? data['sdpMLineIndex'] as int : asInt(data['sdpMLineIndex']));
-      if (remoteSet) {
-        try {
-          await peer.addCandidate(c);
-        } catch (_) {}
-      } else {
-        pendingIce.add(c);
-      }
-    } else if (type == 'state') {
-      if (mounted) {
-        setState(() {
-          remoteVideo = data['video'] == true;
-          remoteScreen = data['screen'] == true;
-        });
-      }
-    }
-  }
-
-  Future<void> _flushIce() async {
-    final peer = pc;
-    if (peer == null) return;
-    for (final c in List<RTCIceCandidate>.from(pendingIce)) {
-      try {
-        await peer.addCandidate(c);
-      } catch (_) {}
-    }
-    pendingIce.clear();
-  }
-
-  Future<void> _renegotiate() async {
-    final peer = pc;
-    if (peer == null || finished) return;
-    for (int i = 0; i < 20 && peer.signalingState != RTCSignalingState.RTCSignalingStateStable; i++) {
-      await Future.delayed(const Duration(milliseconds: 150));
-    }
-    try {
-      final offer = await peer.createOffer({'offerToReceiveAudio': 1, 'offerToReceiveVideo': 1});
-      await peer.setLocalDescription(offer);
-      await _sendEvent('offer', {'sdp': offer.sdp, 'type': offer.type});
-    } catch (_) {}
-  }
-
-  Future<void> _onConnected() async {
-    if (finished) return;
-    reconnectTimer?.cancel();
-    reconnectAttemptTimer?.cancel();
-    final wasConnected = connected;
-    connected = true;
-    ringTimeout?.cancel();
-    if (mounted) setState(() => networkLevel = 4);
-    _setStatus('কানেক্টেড');
-    Native.updateCallNotification(widget.peerName, 'কলে আছো · ${durText(seconds)}');
-    if (wasConnected) return;
-    _showControls();
-    Sfx.stopRing();
-    ringbackStarted = false;
-    Sfx.callConnect();
-    await Native.setCallAudioRoute(speaker);
-    clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) {
-        setState(() => seconds++);
-        Native.updateCallNotification(widget.peerName, 'কলে আছো · ${durText(seconds)}');
-      }
-    });
-    _sendState();
-  }
-
-  void _beginReconnect() {
-    if (finished) return;
-    _setStatus('রিকানেক্ট হচ্ছে...');
-    Native.updateCallNotification(widget.peerName, 'রিকানেক্ট হচ্ছে...');
-    reconnectTimer ??= Timer(const Duration(seconds: 60), () {
-      if (!finished && networkLevel < 4) _finish('নেটওয়ার্ক পাওয়া যায়নি', hangup: true);
-    });
-    reconnectAttemptTimer ??= Timer.periodic(const Duration(seconds: 5), (_) async {
-      if (finished || networkLevel >= 4) return;
-      final peer = pc;
-      if (peer == null) return;
-      try {
-        final offer = await peer.createOffer({'offerToReceiveAudio': 1, 'offerToReceiveVideo': 1, 'iceRestart': true});
-        await peer.setLocalDescription(offer);
-        await _sendEvent('offer', {'sdp': offer.sdp, 'type': offer.type});
-      } catch (e) {
-        debugPrint('ICE reconnect attempt failed: $e');
-      }
-    });
-  }
-
-  void _showControls() {
-    controlsTimer?.cancel();
-    if (mounted && !controlsVisible) setState(() => controlsVisible = true);
-    controlsTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted && connected && !minimized) setState(() => controlsVisible = false);
-    });
-  }
-
-  void _restoreCall() {
+  void _onSession() {
     if (!mounted) return;
-    setState(() => minimized = false);
-    _showControls();
-  }
-
-  // ---- camera / screen share
-  Future<void> _openCamera({bool negotiate = true}) async {
-    try {
-      final s = await navigator.mediaDevices.getUserMedia({
-        'audio': false,
-        'video': {
-          'facingMode': frontCam ? 'user' : 'environment',
-          'width': {'ideal': 960},
-          'height': {'ideal': 540},
-          'frameRate': {'ideal': 24},
-        },
-      });
-      await _attachVideo(s, screen: false, negotiate: negotiate);
-    } catch (e) {
-      debugPrint('Camera start failed: $e');
-      if (mounted) toast(context, 'ক্যামেরা চালু হয়নি। Settings থেকে Camera permission Allow করো।');
+    if (!s.active && !_closing) {
+      _closing = true;
+      Navigator.of(context).maybePop();
+      return;
     }
-  }
-
-  Future<void> _openScreen() async {
-    try {
-      // Android 14+ requires explicit MediaProjection consent before its
-      // foreground service is promoted to the mediaProjection type.
-      if (WebRTC.platformIsAndroid) {
-        final granted = await Helper.requestCapturePermission();
-        if (!granted) {
-          if (mounted) toast(context, 'স্ক্রিন শেয়ারের অনুমতি দেওয়া হয়নি।');
-          return;
-        }
-        await Native.startCallService(
-          widget.peerName,
-          'স্ক্রিন শেয়ার চলছে',
-          mediaProjection: true,
-        );
-      }
-      final s = await navigator.mediaDevices.getDisplayMedia({
-        'video': {'frameRate': {'ideal': 15}},
-        'audio': false,
-      });
-      await _attachVideo(s, screen: true);
-    } catch (e) {
-      debugPrint('Screen share failed: $e');
-      if (mounted) toast(context, 'স্ক্রিন শেয়ার চালু হয়নি: ${e.toString()}');
-    }
-  }
-
-  Future<void> _attachVideo(MediaStream s, {required bool screen, bool negotiate = true}) async {
-    await _stopVideo(negotiate: false, notify: false);
-    final tracks = s.getVideoTracks();
-    if (tracks.isEmpty || pc == null) return;
-    final track = tracks.first;
-    vStream = s;
-    if (screen) {
-      track.onEnded = () {
-        if (mounted && screenOn) _stopVideo();
-      };
-    }
-    vSender = await pc!.addTrack(track, s);
-    localR.srcObject = s;
-    camOn = !screen;
-    screenOn = screen;
-    if (mounted) setState(() {});
-    if (negotiate) await _renegotiate();
-    _sendState();
-  }
-
-  Future<void> _stopVideo({bool negotiate = true, bool notify = true}) async {
-    final wasScreenSharing = screenOn;
-    final sender = vSender;
-    vSender = null;
-    if (sender != null) {
-      try {
-        await pc?.removeTrack(sender);
-      } catch (_) {}
-    }
-    try {
-      vStream?.getTracks().forEach((t) => t.stop());
-      await vStream?.dispose();
-    } catch (_) {}
-    vStream = null;
-    localR.srcObject = null;
-    camOn = false;
-    screenOn = false;
-    if (wasScreenSharing) {
-      await Native.startCallService(widget.peerName, 'কল চলছে', mediaProjection: false);
-    }
-    if (mounted) setState(() {});
-    if (negotiate && sender != null) await _renegotiate();
-    if (notify) _sendState();
-  }
-
-  Future<void> _toggleCamera() async {
-    if (camOn) {
-      await _stopVideo();
-    } else {
-      await _openCamera();
-    }
-  }
-
-  Future<void> _toggleScreen() async {
-    if (screenOn) {
-      await _stopVideo();
-    } else {
-      await _openScreen();
-    }
-  }
-
-  Future<void> _flipCamera() async {
-    final tracks = vStream?.getVideoTracks() ?? <MediaStreamTrack>[];
-    if (tracks.isEmpty || !camOn) return;
-    try {
-      await Helper.switchCamera(tracks.first);
-      if (mounted) setState(() => frontCam = !frontCam);
-    } catch (_) {}
-  }
-
-  void _toggleMute() {
-    muted = !muted;
-    for (final t in local?.getAudioTracks() ?? <MediaStreamTrack>[]) {
-      t.enabled = !muted;
+    if (s.lastError != null) {
+      final msg = s.lastError!;
+      s.lastError = null;
+      toast(context, msg);
     }
     setState(() {});
   }
 
-  Future<void> _toggleSpeaker() async {
-    final next = !speaker;
-    final ok = await Native.setCallAudioRoute(next);
-    if (!mounted) return;
-    if (ok) {
-      setState(() => speaker = next);
-    } else {
-      toast(context, 'স্পিকার পরিবর্তন করা যায়নি। আবার চেষ্টা করো।');
-    }
+  // after 3 seconds without touch the glass control bar slides away
+  void _armHide() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && s.connected) setState(() => controlsVisible = false);
+    });
+  }
+
+  void _touched() {
+    if (!controlsVisible) setState(() => controlsVisible = true);
+    _armHide();
   }
 
   Future<void> _minimize() async {
-    if (!mounted) return;
-    setState(() => minimized = true);
-    controlsTimer?.cancel();
-  }
-
-  Future<void> _cleanup() async {
-    try {
-      await _stopVideo(negotiate: false, notify: false);
-    } catch (_) {}
-    try {
-      local?.getTracks().forEach((t) => t.stop());
-      await local?.dispose();
-    } catch (_) {}
-    try {
-      await pc?.close();
-    } catch (_) {}
-    local = null;
-    pc = null;
-  }
-
-  Future<void> _finish(String message, {bool hangup = false}) async {
-    if (finished) return;
-    finished = true;
-    pollTimer?.cancel();
-    clockTimer?.cancel();
-    ringTimeout?.cancel();
-    reconnectTimer?.cancel();
-    reconnectAttemptTimer?.cancel();
-    controlsTimer?.cancel();
-    Sfx.stopRing();
-    if (connected) Sfx.callEnd();
-    if (hangup && callId != null) {
-      try {
-        await Api.patch('/api/calls/$callId', {'status': 'ended'});
-      } catch (_) {}
-    }
-    await _cleanup();
-    await Native.setCallActive(false);
-    await Native.resetCallAudioRoute();
-    await Native.stopCallService();
-    if (Native.inPip.value) await Native.exitPip();
-    if (!mounted) return;
-    setState(() => status = message);
-    await Future.delayed(const Duration(milliseconds: 800));
     if (mounted) Navigator.of(context).maybePop();
   }
 
-  // ------------------------------------------------------------ UI
   @override
   Widget build(BuildContext context) {
     final p = Pal.of(context);
     return PopScope(
-      canPop: finished,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _minimize();
-      },
-      child: ValueListenableBuilder<bool>(
-        valueListenable: Native.inPip,
-        builder: (context, pip, _) {
-          if (pip) return Scaffold(body: _pipView(p));
-          if (minimized) return _miniBubble(p);
-          return Scaffold(
-            backgroundColor: Colors.transparent,
-            body: Listener(onPointerDown: (_) => _showControls(), child: _fullView(p)),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _miniBubble(Pal p) {
-    return Stack(children: [
-      Positioned(
-        top: MediaQuery.of(context).padding.top + 10,
-        right: 12,
-        child: GestureDetector(
-          onTap: _restoreCall,
-          child: Glass(
-            radius: 28,
-            blur: 28,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Avatar(url: widget.avatarUrl, name: widget.peerName, radius: 18),
-              const SizedBox(width: 9),
-              Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(widget.peerName, style: TextStyle(color: p.text, fontSize: 12, fontWeight: FontWeight.w700)),
-                Text(connected ? durText(seconds) : status, style: TextStyle(color: p.success, fontSize: 11)),
-              ]),
-              const SizedBox(width: 8),
-              Icon(Icons.open_in_full_rounded, size: 16, color: p.text),
-            ]),
-          ),
+      canPop: true,
+      child: Scaffold(
+        body: ValueListenableBuilder<bool>(
+          valueListenable: Native.inPip,
+          builder: (context, pip, _) => pip ? _pipView(p) : Listener(behavior: HitTestBehavior.translucent, onPointerDown: (_) => _touched(), child: _fullView(p)),
         ),
       ),
-    ]);
+    );
   }
 
   Widget _pipView(Pal p) {
     return Container(
       color: Colors.black,
-      child: remoteVideo
-          ? RTCVideoView(remoteR, objectFit: remoteScreen ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover)
+      child: s.remoteVideo
+          ? RTCVideoView(s.remoteR, objectFit: s.remoteScreen ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover)
           : Center(
               child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Avatar(url: widget.avatarUrl, name: widget.peerName, radius: 26),
+                Avatar(url: s.avatarUrl, name: s.peerName, radius: 26),
                 const SizedBox(height: 8),
-                Text(connected ? durText(seconds) : status, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+                Text(s.connected ? durText(s.seconds) : s.status, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
               ]),
             ),
     );
   }
 
+  String get _timerText => s.reconnecting ? 'রিকানেক্টিং...' : (s.connected ? durText(s.seconds) : s.status);
+
   Widget _fullView(Pal p) {
-    final showRemote = remoteVideo;
+    final showRemote = s.remoteVideo;
+    final hidden = !controlsVisible && s.connected;
     return Stack(children: [
       Positioned.fill(
         child: showRemote
-            ? ColoredBox(
-                color: Colors.black,
-                child: RTCVideoView(remoteR, objectFit: remoteScreen ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover),
-              )
+            ? ColoredBox(color: Colors.black, child: RTCVideoView(s.remoteR, objectFit: s.remoteScreen ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover))
             : const SizedBox.shrink(),
       ),
       SafeArea(
@@ -808,14 +884,17 @@ class _CallPageState extends State<CallPage> {
               if (!showRemote)
                 Center(
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    connected ? Avatar(url: widget.avatarUrl, name: widget.peerName, radius: 70) : _PulsingAvatar(url: widget.avatarUrl, name: widget.peerName),
+                    s.connected ? Avatar(url: s.avatarUrl, name: s.peerName, radius: 70) : PulsingAvatar(url: s.avatarUrl, name: s.peerName),
                     const SizedBox(height: 18),
-                    Text(widget.peerName, style: TextStyle(fontSize: 27, fontWeight: FontWeight.w800, color: p.text)),
+                    Text(s.peerName, style: TextStyle(fontSize: 27, fontWeight: FontWeight.w800, color: p.text)),
                     const SizedBox(height: 8),
-                    Text(connected ? durText(seconds) : status, style: TextStyle(color: connected ? p.success : p.muted, fontSize: connected ? 19 : 15, fontWeight: FontWeight.w600)),
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 250),
+                      child: Text(_timerText, key: ValueKey(s.reconnecting ? 'r' : (s.connected ? 't' : s.status)), style: TextStyle(color: s.reconnecting ? p.danger : (s.connected ? p.success : p.muted), fontSize: s.connected && !s.reconnecting ? 19 : 15.5, fontWeight: FontWeight.w600)),
+                    ),
                   ]),
                 ),
-              if (camOn)
+              if (s.camOn)
                 Positioned(
                   right: 14,
                   top: 6,
@@ -825,11 +904,11 @@ class _CallPageState extends State<CallPage> {
                     borderRadius: BorderRadius.circular(18),
                     child: DecoratedBox(
                       decoration: BoxDecoration(border: Border.all(color: alpha(Colors.white, .5)), borderRadius: BorderRadius.circular(18)),
-                      child: RTCVideoView(localR, mirror: frontCam, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover),
+                      child: RTCVideoView(s.localR, mirror: s.frontCam, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover),
                     ),
                   ),
                 ),
-              if (screenOn)
+              if (s.screenOn)
                 Positioned(
                   left: 20,
                   right: 20,
@@ -841,20 +920,20 @@ class _CallPageState extends State<CallPage> {
                       Icon(Icons.screen_share_rounded, color: p.accent, size: 20),
                       const SizedBox(width: 10),
                       Expanded(child: Text('তোমার স্ক্রিন শেয়ার হচ্ছে', style: TextStyle(color: p.text, fontWeight: FontWeight.w600))),
-                      Pressable(onTap: _toggleScreen, minSize: 40, child: Text('বন্ধ করো', style: TextStyle(color: p.danger, fontWeight: FontWeight.w700))),
+                      Pressable(onTap: s.toggleScreen, minSize: 40, child: Text('বন্ধ করো', style: TextStyle(color: p.danger, fontWeight: FontWeight.w700))),
                     ]),
                   ),
                 ),
             ]),
           ),
           AnimatedSlide(
-            offset: controlsVisible ? Offset.zero : const Offset(0, 1.15),
+            offset: hidden ? const Offset(0, 1.6) : Offset.zero,
             duration: const Duration(milliseconds: 420),
             curve: Curves.easeInOutCubic,
             child: AnimatedOpacity(
-              opacity: controlsVisible ? 1 : 0,
-              duration: const Duration(milliseconds: 260),
-              child: IgnorePointer(ignoring: !controlsVisible, child: _controls(p)),
+              opacity: hidden ? 0 : 1,
+              duration: const Duration(milliseconds: 320),
+              child: IgnorePointer(ignoring: hidden, child: _controls(p)),
             ),
           ),
         ]),
@@ -869,21 +948,31 @@ class _CallPageState extends State<CallPage> {
       child: Row(children: [
         IconBtn(icon: Icons.keyboard_arrow_down_rounded, onTap: _minimize, tint: overVideo ? Colors.black : null),
         const Spacer(),
-        if (overVideo)
+        // the timer stays up here
+        if (overVideo || s.connected || s.reconnecting)
           Glass(
             radius: 18,
             blur: 14,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            tint: Colors.black,
+            tint: overVideo ? Colors.black : null,
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Text(widget.peerName, style: TextStyle(color: c, fontWeight: FontWeight.w700, fontSize: 14)),
-              Text(connected ? durText(seconds) : status, style: TextStyle(color: alpha(c, .85), fontSize: 12)),
+              Text(s.peerName, style: TextStyle(color: c, fontWeight: FontWeight.w700, fontSize: 14)),
+              Text(_timerText, style: TextStyle(color: s.reconnecting ? p.danger : alpha(c, .85), fontSize: 12.5, fontWeight: FontWeight.w600)),
             ]),
           ),
         const Spacer(),
-        if (connected) _NetworkBars(level: networkLevel, color: c),
-        const SizedBox(width: 8),
-        if (camOn) IconBtn(icon: Icons.cameraswitch_rounded, onTap: _flipCamera, tint: overVideo ? Colors.black : null) else const SizedBox(width: 48),
+        if (s.camOn) IconBtn(icon: Icons.cameraswitch_rounded, onTap: s.flipCamera, tint: overVideo ? Colors.black : null),
+        Padding(
+          padding: const EdgeInsets.only(left: 6, right: 4),
+          child: Glass(
+            radius: 16,
+            blur: 14,
+            shadow: false,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            tint: overVideo ? Colors.black : null,
+            child: SignalBars(bars: s.connected ? s.bars : 0, color: s.reconnecting || s.bars <= 1 ? p.danger : (overVideo ? Colors.white : p.text)),
+          ),
+        ),
       ]),
     );
   }
@@ -896,37 +985,84 @@ class _CallPageState extends State<CallPage> {
         blur: 30,
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
         child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-          _CallBtn(icon: muted ? Icons.mic_off_rounded : Icons.mic_rounded, label: 'মিউট', active: muted, onTap: _toggleMute, size: 52),
-          _CallBtn(icon: speaker ? Icons.volume_up_rounded : Icons.volume_down_rounded, label: 'স্পিকার', active: speaker, onTap: _toggleSpeaker, size: 52),
-          _CallBtn(icon: camOn ? Icons.videocam_rounded : Icons.videocam_off_rounded, label: 'ক্যামেরা', active: camOn, onTap: _toggleCamera, size: 52),
-          _CallBtn(icon: screenOn ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded, label: 'স্ক্রিন', active: screenOn, onTap: _toggleScreen, size: 52),
-          _CallBtn(icon: Icons.call_end_rounded, label: 'শেষ', color: p.danger, size: 58, onTap: () => _finish('কল শেষ', hangup: true)),
+          CallBtn(icon: s.muted ? Icons.mic_off_rounded : Icons.mic_rounded, label: 'মিউট', active: s.muted, onTap: s.toggleMute, size: 52),
+          CallBtn(icon: s.speaker ? Icons.volume_up_rounded : Icons.phone_in_talk_rounded, label: s.speaker ? 'স্পিকার' : 'কান', active: s.speaker, onTap: s.toggleSpeaker, size: 52),
+          CallBtn(icon: s.camOn ? Icons.videocam_rounded : Icons.videocam_off_rounded, label: 'ক্যামেরা', active: s.camOn, onTap: s.toggleCamera, size: 52),
+          CallBtn(icon: s.screenOn ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded, label: 'স্ক্রিন', active: s.screenOn, onTap: s.toggleScreen, size: 52),
+          CallBtn(icon: Icons.call_end_rounded, label: 'শেষ', color: p.danger, size: 58, onTap: () => s.end('কল শেষ', hangup: true)),
         ]),
       ),
     );
   }
 }
 
+// ------------------------------------------------------------------ small floating call (inside the app)
+class MiniCallOverlay extends StatefulWidget {
+  const MiniCallOverlay({super.key});
+  @override
+  State<MiniCallOverlay> createState() => _MiniCallOverlayState();
+}
 
-class _NetworkBars extends StatelessWidget {
-  final int level;
-  final Color color;
-  const _NetworkBars({required this.level, required this.color});
+class _MiniCallOverlayState extends State<MiniCallOverlay> {
+  Offset? pos; // top-left offset; null = default corner
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.end,
-      children: List.generate(4, (i) => Container(
-        width: 4,
-        height: 6.0 + (i * 3.5),
-        margin: const EdgeInsets.symmetric(horizontal: 1),
-        decoration: BoxDecoration(
-          color: i < level ? color : color.withOpacity(.22),
-          borderRadius: BorderRadius.circular(3),
-        ),
-      )),
+    final s = CallSession.I;
+    return AnimatedBuilder(
+      animation: Listenable.merge([s, Native.inPip]),
+      builder: (context, _) {
+        if (!s.active || s.fullscreenOpen || Native.inPip.value) return const SizedBox.shrink();
+        final p = Pal.of(context);
+        final size = MediaQuery.of(context).size;
+        final top = MediaQuery.of(context).padding.top;
+        final video = s.remoteVideo;
+        final w = video ? 110.0 : 218.0;
+        final h = video ? 156.0 : 52.0;
+        final def = Offset(size.width - w - 10, top + 8);
+        final o = pos ?? def;
+        final x = o.dx.clamp(6.0, size.width - w - 6);
+        final y = o.dy.clamp(top + 4, size.height - h - 90);
+        return Positioned(
+          left: x,
+          top: y,
+          width: w,
+          height: h,
+          child: GestureDetector(
+            onPanUpdate: (d) => setState(() => pos = Offset(x + d.delta.dx, y + d.delta.dy)),
+            onTap: openCallScreen,
+            child: video
+                ? ClipRRect(
+                    borderRadius: BorderRadius.circular(20),
+                    child: Stack(children: [
+                      Positioned.fill(child: ColoredBox(color: Colors.black, child: RTCVideoView(s.remoteR, objectFit: s.remoteScreen ? RTCVideoViewObjectFit.RTCVideoViewObjectFitContain : RTCVideoViewObjectFit.RTCVideoViewObjectFitCover))),
+                      Positioned(left: 0, right: 0, bottom: 0, child: Container(padding: const EdgeInsets.symmetric(vertical: 5), color: alpha(Colors.black, .5), child: Text(s.reconnecting ? 'রিকানেক্টিং...' : (s.connected ? durText(s.seconds) : s.status), textAlign: TextAlign.center, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)))),
+                    ]),
+                  )
+                : Glass(
+                    radius: 26,
+                    blur: 26,
+                    padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+                    child: Row(children: [
+                      Avatar(url: s.avatarUrl, name: s.peerName, radius: 17),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          Text(s.peerName, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: p.text)),
+                          Text(s.reconnecting ? 'রিকানেক্টিং...' : (s.connected ? durText(s.seconds) : s.status), maxLines: 1, style: TextStyle(fontSize: 11.5, color: s.reconnecting ? p.danger : p.success, fontWeight: FontWeight.w600)),
+                        ]),
+                      ),
+                      Pressable(onTap: s.toggleMute, minSize: 36, child: Icon(s.muted ? Icons.mic_off_rounded : Icons.mic_rounded, size: 19, color: s.muted ? p.danger : p.text)),
+                      Pressable(
+                        onTap: () => s.end('কল শেষ', hangup: true),
+                        minSize: 36,
+                        child: Container(width: 28, height: 28, decoration: BoxDecoration(shape: BoxShape.circle, color: p.danger), child: const Icon(Icons.call_end_rounded, size: 15, color: Colors.white)),
+                      ),
+                    ]),
+                  ),
+          ),
+        );
+      },
     );
   }
 }

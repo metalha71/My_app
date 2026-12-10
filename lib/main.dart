@@ -1,14 +1,16 @@
-import 'dart:async';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'api.dart';
+import 'call_page.dart';
 import 'glass.dart';
 import 'home.dart';
+import 'local_store.dart';
 import 'native.dart';
 import 'push.dart';
 import 'splash.dart';
+import 'update_gate.dart';
 import 'util.dart';
 
 Future<void> main() async {
@@ -33,26 +35,14 @@ class FairyTailApp extends StatefulWidget {
 }
 
 class _FairyTailAppState extends State<FairyTailApp> with WidgetsBindingObserver {
-  Timer? _presenceTimer;
-
-  Future<void> _sendPresence() async {
-    if (!Session.loggedIn) return;
-    try {
-      await Api.post('/api/presence/heartbeat');
-    } catch (_) {}
-  }
-
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _sendPresence();
-    _presenceTimer = Timer.periodic(const Duration(seconds: 20), (_) => _sendPresence());
   }
 
   @override
   void dispose() {
-    _presenceTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -62,6 +52,22 @@ class _FairyTailAppState extends State<FairyTailApp> with WidgetsBindingObserver
     ThemeController.instance?.refresh();
   }
 
+  bool _callScreenWasOpen = false;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _callScreenWasOpen = CallSession.I.fullscreenOpen;
+      LocalStore.flush();
+      LocalStore.backupNow();
+    } else if (state == AppLifecycleState.resumed) {
+      UpdateChecker.check();
+      // coming back (e.g. from the call notification) while a call is running: show the call screen again
+      if (_callScreenWasOpen && CallSession.I.active && !CallSession.I.fullscreenOpen) openCallScreen();
+      _callScreenWasOpen = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = Pal.of(context);
@@ -69,6 +75,7 @@ class _FairyTailAppState extends State<FairyTailApp> with WidgetsBindingObserver
     final brightness = p.dark ? Brightness.dark : Brightness.light;
     return MaterialApp(
       title: 'FAIRY TAIL',
+      navigatorKey: appNavKey,
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: brightness,
@@ -101,6 +108,8 @@ class _FairyTailAppState extends State<FairyTailApp> with WidgetsBindingObserver
               child: Stack(children: [
                 const Positioned.fill(child: LiquidBackground()),
                 if (child != null) Positioned.fill(child: child),
+                const MiniCallOverlay(),
+                const UpdateOverlay(),
               ]),
             ),
           ),
@@ -177,7 +186,11 @@ class _AuthPageState extends State<AuthPage> {
       final token = result['access_token']?.toString() ?? '';
       if (token.isEmpty) throw ApiException('সার্ভার Login Token দেয়নি।');
       await Session.save(token, asInt(result['user_id']), result['identifier']?.toString() ?? id);
+      // fresh install: bring the old chats back from the saved copy
+      LocalStore.reset();
+      final restored = await LocalStore.restoreIfEmpty();
       if (!mounted) return;
+      if (restored > 0) toast(context, 'আগের চ্যাট হিস্টোরি ফিরে এসেছে।');
       Navigator.pushAndRemoveUntil(context, MaterialPageRoute(builder: (_) => const HomePage()), (_) => false);
     } catch (e) {
       if (mounted) toast(context, e is ApiException ? e.message : 'Login ব্যর্থ হয়েছে।');

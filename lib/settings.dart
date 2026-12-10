@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'api.dart';
 import 'glass.dart';
+import 'local_store.dart';
 import 'main.dart';
 import 'push.dart';
 import 'sounds.dart';
@@ -10,6 +11,8 @@ class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key});
 
   Future<void> _logout(BuildContext context) async {
+    await LocalStore.backupNow();
+    LocalStore.reset();
     await unregisterPush();
     try {
       await Api.post('/api/logout');

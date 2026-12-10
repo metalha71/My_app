@@ -2,6 +2,27 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'theme.dart';
 
+/// Used to open screens from anywhere (e.g. tapping the floating call bar).
+final GlobalKey<NavigatorState> appNavKey = GlobalKey<NavigatorState>();
+
+List<int> _parts(String v) {
+  final m = RegExp(r'\d+').allMatches(v).map((e) => int.parse(e.group(0)!)).toList();
+  while (m.length < 3) {
+    m.add(0);
+  }
+  return m.take(3).toList();
+}
+
+/// <0 if a is older than b.
+int compareVersions(String a, String b) {
+  final x = _parts(a);
+  final y = _parts(b);
+  for (int i = 0; i < 3; i++) {
+    if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+  }
+  return 0;
+}
+
 String two(int n) => n.toString().padLeft(2, '0');
 
 DateTime _dt(int epoch) => DateTime.fromMillisecondsSinceEpoch(epoch * 1000);

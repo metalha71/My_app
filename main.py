@@ -87,9 +87,6 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
             media_url TEXT NOT NULL DEFAULT '', caption TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
         )""")
-        con.execute("""CREATE TABLE IF NOT EXISTS presence(
-            user_id INTEGER PRIMARY KEY, last_seen INTEGER NOT NULL
-        )""")
         con.execute("""CREATE TABLE IF NOT EXISTS calls(
             id TEXT PRIMARY KEY, caller_id INTEGER NOT NULL, callee_id INTEGER NOT NULL,
             status TEXT NOT NULL DEFAULT 'ringing', created_at INTEGER NOT NULL,
@@ -142,13 +139,9 @@ def send_push_to_users(user_ids, title, body, data=None):
     payload = {str(k): str(v)[:500] for k, v in (data or {}).items()}
     for offset in range(0, len(rows), 500):
         batch = rows[offset:offset + 500]
-        # Data-only delivery lets the Android client display a local notification
-        # with the app's own sound channel instead of the device default sound.
-        notification_data = dict(payload)
-        notification_data["title"] = str(title)[:120]
-        notification_data["body"] = str(body)[:500]
         msg = messaging.MulticastMessage(
-            data=notification_data,
+            notification=messaging.Notification(title=str(title)[:120], body=str(body)[:500]),
+            data=payload,
             tokens=[r["token"] for r in batch],
             android=messaging.AndroidConfig(priority="high"),
         )
@@ -452,8 +445,8 @@ def current_user_id(authorization):
 def cleanup_expired_content():
     now = int(time.time())
     with db() as con:
-        # Keep chat history in the account database so reinstalling the app
-        # does not erase messages. Stories remain short-lived content.
+        con.execute("DELETE FROM messages WHERE (room='public' AND created_at<?) OR (room='dm' AND created_at<?)",
+                    (now - 86400, now - 30 * 86400))
         con.execute("DELETE FROM stories WHERE created_at<?", (now - 86400,))
 
 @app.get("/api/users")
@@ -610,16 +603,6 @@ async def upload_voice_message(file: UploadFile = File(...),
     return {"status": "ok", "media_url": f"/media/{filename}",
             "media_type": "voice", "size": len(data)}
 
-@app.post("/api/presence/heartbeat")
-def presence_heartbeat(authorization: Optional[str]=Header(default=None)):
-    uid = current_user_id(authorization)
-    now = int(time.time())
-    with db() as con:
-        con.execute("""INSERT INTO presence(user_id,last_seen) VALUES(?,?)
-            ON CONFLICT(user_id) DO UPDATE SET last_seen=excluded.last_seen""", (uid, now))
-    return {"status": "ok", "last_seen": now}
-
-
 # Call signaling API. The mobile app must exchange WebRTC offer/answer/ICE
 # through these endpoints; this API alone does not implement the audio engine.
 @app.post("/api/calls/{peer_id}")
@@ -642,11 +625,9 @@ def start_voice_call(peer_id: int, authorization: Optional[str] = Header(default
         call_id = secrets.token_urlsafe(18)
         con.execute("""INSERT INTO calls(id,caller_id,callee_id,status,created_at,updated_at)
             VALUES(?,?,?,'ringing',?,?)""", (call_id, uid, peer_id, now, now))
-        presence = con.execute("SELECT last_seen FROM presence WHERE user_id=?", (peer_id,)).fetchone()
-        callee_online = bool(presence and now - int(presence["last_seen"]) <= 45)
     send_push_to_users([peer_id], "ইনকামিং ভয়েস কল", "তোমাকে FAIRY TAIL-এ কল করা হচ্ছে।",
                        {"type": "incoming_call", "call_id": call_id, "caller_id": uid})
-    return {"status": "ok", "call_id": call_id, "call_status": "ringing", "callee_online": callee_online}
+    return {"status": "ok", "call_id": call_id, "call_status": "ringing"}
 
 @app.get("/api/calls/incoming")
 def incoming_voice_calls(authorization: Optional[str] = Header(default=None)):
@@ -674,9 +655,6 @@ def get_call_events(call_id: str, after_id: int = 0,
         rows = con.execute("""SELECT id,sender_id,event_type,payload,created_at
             FROM call_events WHERE call_id=? AND sender_id!=? AND id>?
             ORDER BY id ASC LIMIT 100""", (call_id, uid, max(0, after_id))).fetchall()
-        peer_id = call["callee_id"] if uid == call["caller_id"] else call["caller_id"]
-        presence = con.execute("SELECT last_seen FROM presence WHERE user_id=?", (peer_id,)).fetchone()
-        peer_online = bool(presence and int(time.time()) - int(presence["last_seen"]) <= 45)
     result = []
     for row in rows:
         item = dict(row)
@@ -685,7 +663,7 @@ def get_call_events(call_id: str, after_id: int = 0,
         except Exception:
             item["payload"] = {}
         result.append(item)
-    return {"events": result, "call_status": call["status"], "peer_online": peer_online}
+    return {"events": result, "call_status": call["status"]}
 
 @app.post("/api/calls/{call_id}/events")
 def send_call_event(call_id: str, body: CallEventBody,

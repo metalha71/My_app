@@ -12,6 +12,7 @@ import 'chat_widgets.dart';
 import 'emoji_data.dart';
 import 'glass.dart';
 import 'group_call.dart';
+import 'local_store.dart';
 import 'picker.dart';
 import 'profile.dart';
 import 'sounds.dart';
@@ -73,12 +74,14 @@ class _ChatPageState extends State<ChatPage> {
   StreamSubscription? _ampSub;
   final List<double> levels = [];
 
+  String get roomKey => LocalStore.roomKey(group: widget.group, peerId: widget.peerId);
   String get endpoint => widget.group ? '/api/chat/public' : '/api/chat/dm/${widget.peerId}';
   String get typingRoom => widget.group ? 'public' : 'dm:${widget.peerId}';
 
   @override
   void initState() {
     super.initState();
+    _loadCached();
     refresh();
     _poll = Timer.periodic(const Duration(seconds: 3), (_) => refresh());
     if (widget.group) {
@@ -118,6 +121,17 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  /// Show what is already saved on the phone right away (works offline too).
+  Future<void> _loadCached() async {
+    final cached = await LocalStore.load(roomKey);
+    if (!mounted || cached.isEmpty || !loading) return;
+    setState(() {
+      messages = cached;
+      _maxId = asInt(cached.last['id']);
+      loading = false;
+    });
+  }
+
   Future<void> _loadCall() async {
     try {
       final r = await Api.get('/api/group-call');
@@ -132,7 +146,8 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> refresh() async {
     try {
       final r = await Api.get(endpoint);
-      final list = ((r['messages'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      final serverList = ((r['messages'] as List?) ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      final list = await LocalStore.merge(roomKey, serverList);
       final sig = jsonEncode([
         list.map((m) => [m['id'], m['deleted'], m['edited'], m['reactions']]).toList(),
         r['peer_read_id'],
@@ -169,7 +184,7 @@ class _ChatPageState extends State<ChatPage> {
     } catch (e) {
       if (mounted && loading) {
         setState(() => loading = false);
-        toast(context, e.toString());
+        if (messages.isEmpty) toast(context, e.toString());
       }
     }
   }
@@ -477,6 +492,7 @@ class _ChatPageState extends State<ChatPage> {
     if (!ok) return;
     try {
       await Api.delete('/api/chat/message/${m['id']}?scope=${onlyMe ? 'me' : 'everyone'}');
+      if (onlyMe) await LocalStore.hide(roomKey, asInt(m['id']));
       await refresh();
     } catch (e) {
       if (mounted) toast(context, e.toString());
@@ -509,6 +525,8 @@ class _ChatPageState extends State<ChatPage> {
                 if (!await _confirm('চ্যাট ক্লিয়ার করবে?', 'শুধু তোমার ফোন থেকে এই চ্যাটের সব মেসেজ মুছে যাবে।', action: 'ক্লিয়ার')) return;
                 try {
                   await Api.delete('/api/chat/dm/${widget.peerId}/clear');
+                  await LocalStore.clearRoom(roomKey);
+                  setState(() => messages = []);
                   await refresh();
                 } catch (e) {
                   if (mounted) toast(context, e.toString());

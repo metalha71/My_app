@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Runs in CI after `flutter create`: adds permissions, Picture-in-Picture, and the call foreground service."""
-import glob, os, re, sys, shutil
+import glob, os, re, sys
 
 MANIFEST = "android/app/src/main/AndroidManifest.xml"
 PERMS = [
     "INTERNET", "RECORD_AUDIO", "CAMERA", "MODIFY_AUDIO_SETTINGS", "ACCESS_NETWORK_STATE",
     "CHANGE_NETWORK_STATE", "VIBRATE", "POST_NOTIFICATIONS", "WAKE_LOCK", "BLUETOOTH", "BLUETOOTH_CONNECT",
-    "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MICROPHONE", "FOREGROUND_SERVICE_MEDIA_PROJECTION",
-    "USE_FULL_SCREEN_INTENT",
+    "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MICROPHONE", "FOREGROUND_SERVICE_MEDIA_PROJECTION", "USE_FULL_SCREEN_INTENT",
 ]
 FEATURES = ["android.hardware.camera", "android.hardware.camera.autofocus", "android.hardware.microphone"]
 
@@ -23,6 +22,10 @@ for f in FEATURES:
 if add:
     m = re.sub(r"(<application\b)", lambda mo: add + "    " + mo.group(1), m, count=1)
 
+# let Android's own backup bring app data back after a reinstall (our server copy is the main safety net)
+if 'android:allowBackup' not in m:
+    m = re.sub(r"(<application\b)", r'\1\n        android:allowBackup="true"', m, count=1)
+
 # Picture-in-Picture for the main activity
 if "supportsPictureInPicture" not in m:
     m, n = re.subn(r'(android:name="\.MainActivity")', r'\1\n            android:supportsPictureInPicture="true"', m, count=1)
@@ -31,19 +34,8 @@ if "supportsPictureInPicture" not in m:
 
 # foreground service that keeps the microphone alive when the app is minimised
 if ".CallService" not in m:
-    svc = '        <service android:name=".CallService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="microphone|mediaProjection" />\n    '
+    svc = '        <service android:name=".CallService" android:exported="false" android:foregroundServiceType="microphone" />\n    '
     m = m.replace("</application>", svc + "</application>", 1)
-
-# Keep the Flutter engine cached while the Activity is removed from Recents.
-app_match = re.search(r"<application[^>]*>", m, re.S)
-if not app_match:
-    sys.exit("application declaration not found in manifest")
-app_tag = app_match.group(0)
-if re.search(r"android:name=", app_tag):
-    app_tag = re.sub(r'android:name="[^"]+"', 'android:name=".CallApplication"', app_tag, count=1)
-else:
-    app_tag = app_tag[:-1] + ' android:name=".CallApplication">'
-m = m[:app_match.start()] + app_tag + m[app_match.end():]
 
 open(MANIFEST, "w", encoding="utf-8").write(m)
 
@@ -62,28 +54,60 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.media.AudioManager
-import android.media.AudioDeviceInfo
 import android.os.Build
+import android.os.Bundle
 import android.util.Rational
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.embedding.engine.FlutterEngineCache
+import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugins.GeneratedPluginRegistrant
+
+/** One Flutter engine for the whole process: closing the window does not stop a running call. */
+object FtEngine {
+    private var engine: FlutterEngine? = null
+
+    fun get(context: Context): FlutterEngine {
+        var e = engine
+        if (e == null) {
+            e = FlutterEngine(context.applicationContext)
+            GeneratedPluginRegistrant.registerWith(e)
+            e.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
+            engine = e
+        }
+        return e
+    }
+}
 
 class MainActivity : FlutterActivity() {
-    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+    private var channel: MethodChannel? = null
+    private var callActive = false
+
+    override fun provideFlutterEngine(context: Context): FlutterEngine? = FtEngine.get(context)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        showOverLockIfCall(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        showOverLockIfCall(intent)
+    }
+
+    // the incoming-call notification opens the app over the lock screen
+    private fun showOverLockIfCall(i: Intent?) {
+        val payload = i?.getStringExtra("payload") ?: return
+        if (!payload.contains("incoming_call")) return
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
         }
     }
-
-    override fun provideFlutterEngine(context: Context): FlutterEngine? {
-        return FlutterEngineCache.getInstance().get("fairy_tail_engine")
-    }
-    private var channel: MethodChannel? = null
-    private var callActive = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -96,7 +120,7 @@ class MainActivity : FlutterActivity() {
                         val i = Intent(this, CallService::class.java)
                         i.putExtra("title", call.argument<String>("title") ?: "FAIRY TAIL")
                         i.putExtra("text", call.argument<String>("text") ?: "")
-                        i.putExtra("mediaProjection", call.argument<Boolean>("mediaProjection") ?: false)
+                        i.putExtra("when", (call.argument<Number>("when") ?: 0).toLong())
                         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
                         result.success(true)
                     } catch (e: Exception) {
@@ -107,36 +131,11 @@ class MainActivity : FlutterActivity() {
                     try { stopService(Intent(this, CallService::class.java)) } catch (e: Exception) {}
                     result.success(true)
                 }
-                "updateCallNotification" -> {
-                    try {
-                        CallService.updateNotification(
-                            this,
-                            call.argument<String>("title") ?: "FAIRY TAIL",
-                            call.argument<String>("text") ?: ""
-                        )
-                        result.success(true)
-                    } catch (e: Exception) {
-                        result.success(false)
-                    }
-                }
                 "setCallActive" -> {
                     callActive = call.argument<Boolean>("active") ?: false
                     result.success(true)
                 }
-                "setCallAudioRoute" -> {
-                    result.success(setCallAudioRoute(call.argument<Boolean>("speaker") ?: false))
-                }
-                "resetCallAudioRoute" -> {
-                    try {
-                        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                        if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
-                        @Suppress("DEPRECATION")
-                        run { am.isSpeakerphoneOn = false }
-                        am.mode = AudioManager.MODE_NORMAL
-                        result.success(true)
-                    } catch (e: Exception) { result.success(false) }
-                }
-                "getRingerMode" -> {
+                "ringerMode" -> {
                     val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
                     result.success(am.ringerMode)
                 }
@@ -152,19 +151,6 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
-    }
-
-    private fun setCallAudioRoute(useSpeaker: Boolean): Boolean {
-        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        am.mode = AudioManager.MODE_IN_COMMUNICATION
-        if (Build.VERSION.SDK_INT >= 31) {
-            val wantedType = if (useSpeaker) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-            val device = am.availableCommunicationDevices.firstOrNull { it.type == wantedType }
-            if (device != null) return am.setCommunicationDevice(device)
-        }
-        @Suppress("DEPRECATION")
-        run { am.isSpeakerphoneOn = useSpeaker }
-        return true
     }
 
     private fun enterPip(): Boolean {
@@ -203,40 +189,16 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 
+/** Keeps the call (and the microphone) alive in the background, with a live call timer in the notification. */
 class CallService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
-    private var mediaProjectionActive = false
-
-    companion object {
-        fun updateNotification(context: Context, title: String, text: String) {
-            val channelId = "ft_active_call"
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            if (Build.VERSION.SDK_INT >= 26) {
-                nm.createNotificationChannel(NotificationChannel(channelId, "Ongoing call", NotificationManager.IMPORTANCE_LOW))
-            }
-            val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-            val flagsPi = if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE else PendingIntent.FLAG_UPDATE_CURRENT
-            val pi = PendingIntent.getActivity(context, 0, launch, flagsPi)
-            val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channelId) else Notification.Builder(context)
-            val notification = builder
-                .setContentTitle(title)
-                .setContentText(text)
-                .setSmallIcon(context.applicationInfo.icon)
-                .setOngoing(true)
-                .setContentIntent(pi)
-                .build()
-            nm.notify(4107, notification)
-        }
-    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val title = intent?.getStringExtra("title") ?: "FAIRY TAIL"
         val text = intent?.getStringExtra("text") ?: ""
-        if (intent?.hasExtra("mediaProjection") == true) {
-            mediaProjectionActive = intent.getBooleanExtra("mediaProjection", false)
-        }
+        val whenMs = intent?.getLongExtra("when", 0L) ?: 0L
         val channelId = "ft_active_call"
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) {
@@ -246,18 +208,19 @@ class CallService : Service() {
         val flagsPi = if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE else PendingIntent.FLAG_UPDATE_CURRENT
         val pi = PendingIntent.getActivity(this, 0, launch, flagsPi)
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channelId) else Notification.Builder(this)
-        val notification = builder
+        builder
             .setContentTitle(title)
             .setContentText(text)
             .setSmallIcon(applicationInfo.icon)
             .setOngoing(true)
+            .setCategory(Notification.CATEGORY_CALL)
             .setContentIntent(pi)
-            .build()
+        if (whenMs > 0) {
+            builder.setUsesChronometer(true).setWhen(whenMs).setShowWhen(true)
+        }
+        val notification = builder.build()
         if (Build.VERSION.SDK_INT >= 29) {
-            val serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
-                (if (mediaProjectionActive)
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
-            startForeground(4107, notification, serviceType)
+            startForeground(4107, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else {
             startForeground(4107, notification)
         }
@@ -265,7 +228,7 @@ class CallService : Service() {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "fairytail:call").apply { acquire(4 * 60 * 60 * 1000L) }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -276,35 +239,17 @@ class CallService : Service() {
 }
 '''.replace("PKG", pkg)
 
-APPLICATION_KT = '''package PKG
-
-import android.app.Application
-import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.embedding.engine.FlutterEngineCache
-import io.flutter.embedding.engine.dart.DartExecutor
-
-class CallApplication : Application() {
-    override fun onCreate() {
-        super.onCreate()
-        val engine = FlutterEngine(this)
-        FlutterEngineCache.getInstance().put("fairy_tail_engine", engine)
-        engine.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint.createDefault())
-    }
-}
-'''.replace("PKG", pkg)
-
+folder = os.path.dirname(main_path)
 open(main_path, "w", encoding="utf-8").write(MAIN_KT)
 open(os.path.join(folder, "CallService.kt"), "w", encoding="utf-8").write(SERVICE_KT)
-open(os.path.join(folder, "CallApplication.kt"), "w", encoding="utf-8").write(APPLICATION_KT)
-print("patched manifest + wrote cached Flutter engine, Activity and call service for package", pkg)
+print("patched manifest + wrote Kotlin for package", pkg)
 
-
-# Package the app-owned notification and ringtone WAV files as Android raw resources.
-raw_dir = "android/app/src/main/res/raw"
-os.makedirs(raw_dir, exist_ok=True)
-for source_name, resource_name in (("msg_in.wav", "msg_in.wav"), ("ring_aurora.wav", "ring_aurora.wav")):
-    source_path = os.path.join("assets", "sounds", source_name)
-    if not os.path.isfile(source_path):
-        raise SystemExit("Required notification sound is missing: " + source_path)
-    shutil.copyfile(source_path, os.path.join(raw_dir, resource_name))
-print("Installed app-owned notification sounds into Android raw resources.")
+# notification sounds must live in res/raw
+import shutil
+raw = "android/app/src/main/res/raw"
+os.makedirs(raw, exist_ok=True)
+for name in ("ring_aurora", "ring_pulse", "ring_marimba", "msg_in"):
+    src = f"assets/sounds/{name}.wav"
+    if os.path.isfile(src):
+        shutil.copy(src, f"{raw}/{name}.wav")
+print("copied notification sounds")

@@ -23,21 +23,19 @@ class Native {
   }
 
   /// Keeps the microphone alive while the app is minimised.
-  static Future<void> startCallService(String title, String text, {bool mediaProjection = false}) =>
-      _call('startCallService', {'title': title, 'text': text, 'mediaProjection': mediaProjection});
-  static Future<void> stopCallService() => _call('stopCallService');
-  static Future<void> updateCallNotification(String title, String text) =>
-      _call('updateCallNotification', {'title': title, 'text': text});
-  static Future<void> setCallActive(bool active) => _call('setCallActive', {'active': active});
-  static Future<bool> setCallAudioRoute(bool speaker) => _call('setCallAudioRoute', {'speaker': speaker});
-  static Future<bool> resetCallAudioRoute() => _call('resetCallAudioRoute');
-  static Future<int> getRingerMode() async {
+  static Future<void> startCallService(String title, String text, [int whenMs = 0]) => _call('startCallService', {'title': title, 'text': text, 'when': whenMs});
+
+  /// Phone ringer switch: 0 silent, 1 vibrate only, 2 normal.
+  static Future<int> ringerMode() async {
     try {
-      return (await _ch.invokeMethod<int>('getRingerMode')) ?? 0;
+      final r = await _ch.invokeMethod('ringerMode');
+      return r is int ? r : 2;
     } catch (_) {
       return 2;
     }
   }
+  static Future<void> stopCallService() => _call('stopCallService');
+  static Future<void> setCallActive(bool active) => _call('setCallActive', {'active': active});
   static Future<bool> enterPip() => _call('enterPip');
   static Future<void> exitPip() => _call('exitPip');
 }

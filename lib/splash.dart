@@ -1,7 +1,5 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:package_info_plus/package_info_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'api.dart';
 import 'glass.dart';
 import 'home.dart';
@@ -23,32 +21,7 @@ class _SplashPageState extends State<SplashPage> with SingleTickerProviderStateM
     _c.forward().whenComplete(_next);
   }
 
-  bool _navigating = false;
-
-  int _compareVersions(String a, String b) {
-    List<int> parts(String value) => value
-        .split('+')
-        .first
-        .split('-')
-        .first
-        .split('.')
-        .map((part) => int.tryParse(part) ?? 0)
-        .toList();
-    final left = parts(a);
-    final right = parts(b);
-    final length = left.length > right.length ? left.length : right.length;
-    for (var i = 0; i < length; i++) {
-      final x = i < left.length ? left[i] : 0;
-      final y = i < right.length ? right[i] : 0;
-      if (x != y) return x.compareTo(y);
-    }
-    return 0;
-  }
-
-  Future<void> _next() async {
-    if (!mounted || _navigating) return;
-    _navigating = true;
-    await _showUpdateIfNeeded();
+  void _next() {
     if (!mounted) return;
     final Widget target = Session.loggedIn ? const HomePage() : const AuthPage();
     Navigator.of(context).pushReplacement(PageRouteBuilder(
@@ -56,81 +29,6 @@ class _SplashPageState extends State<SplashPage> with SingleTickerProviderStateM
       pageBuilder: (_, __, ___) => target,
       transitionsBuilder: (_, anim, __, child) => FadeTransition(opacity: anim, child: child),
     ));
-  }
-
-  Future<void> _showUpdateIfNeeded() async {
-    try {
-      final info = await Api.get('/api/app-info');
-      if (info['download_available'] != true) return;
-      final latest = (info['version'] ?? '').toString().trim();
-      if (latest.isEmpty) return;
-      final installed = (await PackageInfo.fromPlatform()).version;
-      if (_compareVersions(latest, installed) <= 0 || !mounted) return;
-
-      await showDialog<void>(
-        context: context,
-        barrierDismissible: true,
-        builder: (dialogContext) {
-          final p = Pal.of(context);
-          return AlertDialog(
-            backgroundColor: p.sheet,
-            surfaceTintColor: Colors.transparent,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(24),
-              side: BorderSide(color: alpha(p.accent, .45)),
-            ),
-            title: Text(
-              'NEW VERSION AVAILABLE',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: p.text, fontWeight: FontWeight.w800, fontSize: 19),
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.system_update_rounded, size: 48, color: p.accent),
-                const SizedBox(height: 12),
-                Text(
-                  'নতুন ভার্সন $latest পাওয়া গেছে।',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: p.text, fontWeight: FontWeight.w600),
-                ),
-                if ((info['message'] ?? '').toString().trim().isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    info['message'].toString(),
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: p.muted, fontSize: 13),
-                  ),
-                ],
-              ],
-            ),
-            actionsAlignment: MainAxisAlignment.center,
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: Text('পরে করব', style: TextStyle(color: p.muted)),
-              ),
-              FilledButton.icon(
-                onPressed: () async {
-                  final uri = Uri.parse(apiBaseUrl);
-                  final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
-                  if (dialogContext.mounted) Navigator.of(dialogContext).pop();
-                  if (!opened && mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('ওয়েবসাইট খোলা যায়নি। আবার চেষ্টা করো।')),
-                    );
-                  }
-                },
-                icon: const Icon(Icons.download_rounded),
-                label: const Text('DOWNLOAD UPDATE'),
-              ),
-            ],
-          );
-        },
-      );
-    } catch (e) {
-      debugPrint('App update check failed: $e');
-    }
   }
 
   @override

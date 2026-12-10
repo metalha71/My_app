@@ -1,11 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// সার্ভারের ঠিকানা (Bot-Hosting). এটা বদলাতে হলে শুধু এই লাইনটা বদলাও।
 const String apiBaseUrl = 'https://fairytail.apps.bot-hosting.cloud';
+
+/// এই বিল্ডের ভার্সন। অ্যাডমিন প্যানেলে APK আপলোডের সময় ঠিক এই ভার্সনটাই লিখতে হবে (pubspec.yaml-এর version-এর সাথেও মেলাতে হবে)।
+const String appVersion = '3.1.0';
+
+/// Set when the server says this app version is too old.
+class UpdateState {
+  static final ValueNotifier<String?> required = ValueNotifier<String?>(null);
+}
 
 class ApiException implements Exception {
   final String message;
@@ -44,13 +54,15 @@ class Session {
     userId = 0;
     identifier = '';
     final p = await SharedPreferences.getInstance();
-    await p.clear();
+    for (final k in ['access_token', 'user_id', 'identifier']) {
+      await p.remove(k);
+    }
   }
 }
 
 class Api {
   static Map<String, String> _headers([bool json = true]) {
-    final h = <String, String>{};
+    final h = <String, String>{'X-App-Version': appVersion};
     if (json) h['Content-Type'] = 'application/json';
     if (Session.token.isNotEmpty) h['Authorization'] = 'Bearer ${Session.token}';
     return h;
@@ -63,6 +75,7 @@ class Api {
       if (d is Map<String, dynamic>) data = d;
     } catch (_) {}
     if (r.statusCode >= 200 && r.statusCode < 300) return data;
+    if (r.statusCode == 426) UpdateState.required.value = (data['latest'] ?? 'new').toString();
     final detail = data['detail'];
     final msg = detail is String ? detail : 'সার্ভার উত্তর দেয়নি (${r.statusCode})।';
     throw ApiException(msg, r.statusCode);
@@ -108,6 +121,25 @@ class Api {
       throw ApiException('আপলোড হয়নি। ইন্টারনেট পরীক্ষা করো।');
     } on TimeoutException {
       throw ApiException('আপলোডে অনেক সময় লাগছে। আবার চেষ্টা করো।');
+    }
+  }
+
+  static Future<Uint8List?> getBytes(String path) async {
+    try {
+      final r = await http.get(_uri(path), headers: _headers(false)).timeout(const Duration(seconds: 60));
+      if (r.statusCode == 200) return r.bodyBytes;
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<bool> putBytes(String path, Uint8List bytes) async {
+    try {
+      final h = _headers(false);
+      h['Content-Type'] = 'application/octet-stream';
+      final r = await http.put(_uri(path), headers: h, body: bytes).timeout(const Duration(seconds: 90));
+      return r.statusCode >= 200 && r.statusCode < 300;
+    } catch (_) {
+      return false;
     }
   }
 

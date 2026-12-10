@@ -3,94 +3,118 @@ import 'dart:typed_data';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
 
 final FlutterLocalNotificationsPlugin localNotifications = FlutterLocalNotificationsPlugin();
 bool pushInitialized = false;
 
-const String _messageChannel = 'fairy_tail_messages_v2';
-const String _callChannel = 'fairy_tail_calls_v2';
+const int _callNotificationId = 7001;
+const List<String> _ringRaw = ['ring_aurora', 'ring_pulse', 'ring_marimba'];
 
-@pragma('vm:entry-point')
-Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  try {
-    if (Firebase.apps.isEmpty) await Firebase.initializeApp();
-    const init = InitializationSettings(android: AndroidInitializationSettings('@mipmap/ic_launcher'));
-    await localNotifications.initialize(init);
-    await _createNotificationChannels();
-    await _showRemoteNotification(message, background: true);
-  } catch (e) {
-    debugPrint('Background notification failed: $e');
+Future<void> _initLocal() async {
+  const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+  await localNotifications.initialize(const InitializationSettings(android: androidInit));
+}
+
+/// Channels carry the sound, so every ringtone choice has its own channel.
+Future<void> _createChannels() async {
+  final impl = localNotifications.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+  if (impl == null) return;
+  await impl.createNotificationChannel(AndroidNotificationChannel(
+    'ft_messages_v2',
+    'Messages',
+    description: 'New chat messages',
+    importance: Importance.max,
+    playSound: true,
+    sound: const RawResourceAndroidNotificationSound('msg_in'),
+    enableVibration: true,
+  ));
+  for (int i = 0; i < _ringRaw.length; i++) {
+    await impl.createNotificationChannel(AndroidNotificationChannel(
+      'ft_call_$i',
+      'Incoming calls (${_ringRaw[i]})',
+      description: 'Ringing for incoming calls',
+      importance: Importance.max,
+      playSound: true,
+      sound: RawResourceAndroidNotificationSound(_ringRaw[i]),
+      enableVibration: true,
+      vibrationPattern: Int64List.fromList([0, 900, 600, 900, 600, 900, 600, 900]),
+      audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+    ));
   }
 }
 
-Future<void> _createNotificationChannels() async {
-  final android = localNotifications.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-  await android?.createNotificationChannel(const AndroidNotificationChannel(
-    _messageChannel,
-    'FAIRY TAIL Messages',
-    description: 'FAIRY TAIL chat and app notifications',
-    importance: Importance.high,
-    playSound: true,
-    sound: RawResourceAndroidNotificationSound('msg_in'),
-    enableVibration: true,
-  ));
-  await android?.createNotificationChannel(const AndroidNotificationChannel(
-    _callChannel,
-    'FAIRY TAIL Incoming Calls',
-    description: 'Incoming voice and video calls',
-    importance: Importance.max,
-    playSound: true,
-    sound: RawResourceAndroidNotificationSound('ring_aurora'),
-    enableVibration: true,
-  ));
+/// Full-screen incoming call notification (works while the app is in the background or closed).
+Future<void> _showIncomingCall(Map<String, dynamic> data) async {
+  await _initLocal();
+  await _createChannels();
+  final prefs = await SharedPreferences.getInstance();
+  final tone = (prefs.getInt('t_ring') ?? 0).clamp(0, _ringRaw.length - 1);
+  final name = (data['caller_name'] ?? data['title'] ?? 'FAIRY TAIL').toString();
+  final video = data['kind'] == 'video';
+  await localNotifications.show(
+    _callNotificationId,
+    name,
+    video ? 'ইনকামিং ভিডিও কল' : 'ইনকামিং ভয়েস কল',
+    NotificationDetails(
+      android: AndroidNotificationDetails(
+        'ft_call_$tone',
+        'Incoming calls',
+        channelDescription: 'Ringing for incoming calls',
+        importance: Importance.max,
+        priority: Priority.max,
+        category: AndroidNotificationCategory.call,
+        fullScreenIntent: true,
+        ongoing: true,
+        autoCancel: false,
+        timeoutAfter: 45000,
+        visibility: NotificationVisibility.public,
+        icon: '@mipmap/ic_launcher',
+        playSound: true,
+        sound: RawResourceAndroidNotificationSound(_ringRaw[tone]),
+        enableVibration: true,
+        vibrationPattern: Int64List.fromList([0, 900, 600, 900, 600, 900, 600, 900]),
+        audioAttributesUsage: AudioAttributesUsage.notificationRingtone,
+        additionalFlags: Int32List.fromList([4]), // FLAG_INSISTENT: keep ringing until answered
+      ),
+    ),
+    payload: jsonEncode({'type': 'incoming_call', 'call_id': data['call_id']}),
+  );
 }
 
-Future<void> _showRemoteNotification(RemoteMessage message, {bool background = false}) async {
-  final data = message.data;
-  final type = data['type']?.toString() ?? '';
-  final title = data['title']?.toString() ?? message.notification?.title ?? 'FAIRY TAIL';
-  final body = data['body']?.toString() ?? message.notification?.body ?? 'নতুন নোটিফিকেশন এসেছে।';
-  final isCall = type == 'incoming_call';
-  final details = AndroidNotificationDetails(
-    isCall ? _callChannel : _messageChannel,
-    isCall ? 'FAIRY TAIL Incoming Calls' : 'FAIRY TAIL Messages',
-    channelDescription: isCall ? 'Incoming voice and video calls' : 'FAIRY TAIL chat and app notifications',
-    importance: isCall ? Importance.max : Importance.high,
-    priority: Priority.max,
-    category: isCall ? AndroidNotificationCategory.call : AndroidNotificationCategory.message,
-    visibility: isCall ? NotificationVisibility.public : NotificationVisibility.private,
-    fullScreenIntent: isCall,
-    ongoing: false,
-    autoCancel: true,
-    playSound: true,
-    enableVibration: true,
-    sound: RawResourceAndroidNotificationSound(isCall ? 'ring_aurora' : 'msg_in'),
-    vibrationPattern: isCall
-        ? Int64List.fromList([0, 700, 350, 700, 350, 1000])
-        : Int64List.fromList([0, 250, 150, 250]),
-    ticker: isCall ? 'ইনকামিং কল' : 'FAIRY TAIL',
-  );
-  await localNotifications.show(
-    message.messageId?.hashCode ?? DateTime.now().millisecondsSinceEpoch.remainder(0x7fffffff),
-    title,
-    body,
-    NotificationDetails(android: details),
-    payload: jsonEncode(data),
-  );
+Future<void> cancelCallNotification() async {
+  try {
+    await localNotifications.cancel(_callNotificationId);
+  } catch (_) {}
+}
+
+@pragma('vm:entry-point')
+Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  await Firebase.initializeApp();
+  final type = message.data['type'];
+  if (type == 'incoming_call') {
+    await _showIncomingCall(message.data);
+  } else if (type == 'call_cancelled') {
+    await _initLocal();
+    await cancelCallNotification();
+  }
 }
 
 Future<void> setupPushNotifications() async {
   if (pushInitialized) return;
   try {
     if (Firebase.apps.isEmpty) await Firebase.initializeApp();
-    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
-    await localNotifications.initialize(const InitializationSettings(android: androidInit));
-    await _createNotificationChannels();
-    await localNotifications
-        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
-        ?.requestNotificationsPermission();
+    await _initLocal();
+    await _createChannels();
+    final impl = localNotifications.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+    await impl?.requestNotificationsPermission();
+    try {
+      await impl?.requestFullScreenIntentPermission();
+    } catch (_) {}
     await FirebaseMessaging.instance.requestPermission(alert: true, badge: true, sound: true);
     final token = await FirebaseMessaging.instance.getToken();
     if (token != null && token.isNotEmpty) {
@@ -103,10 +127,19 @@ Future<void> setupPushNotifications() async {
         debugPrint('FCM token refresh failed: $e');
       }
     });
+    // While the app is open, chats and calls are already visible inside it.
     FirebaseMessaging.onMessage.listen((RemoteMessage message) async {
-      // Incoming calls are handled by the in-app full-screen call page while foregrounded.
-      if (message.data['type'] == 'incoming_call') return;
-      await _showRemoteNotification(message);
+      final type = message.data['type'];
+      if (type == 'dm' || type == 'group' || type == 'incoming_call' || type == 'call_cancelled') return;
+      await localNotifications.show(
+        message.hashCode,
+        message.notification?.title ?? 'FAIRY TAIL',
+        message.notification?.body ?? 'নতুন নোটিফিকেশন এসেছে।',
+        const NotificationDetails(
+          android: AndroidNotificationDetails('ft_messages_v2', 'Messages', importance: Importance.max, priority: Priority.high, icon: '@mipmap/ic_launcher'),
+        ),
+        payload: jsonEncode(message.data),
+      );
     });
     pushInitialized = true;
   } catch (e) {

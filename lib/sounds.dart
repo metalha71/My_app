@@ -13,6 +13,9 @@ class Sfx {
 
   static Future<void> playRingtone([int? index]) async {
     try {
+      await _r.setAudioContext(AudioContext(
+        android: const AudioContextAndroid(usageType: AndroidUsageType.notificationRingtone, contentType: AndroidContentType.sonification),
+      ));
       final i = (index ?? ThemeController.instance?.ringtone ?? 0).clamp(0, _ringFiles.length - 1);
       await _r.stop();
       await _r.setReleaseMode(ReleaseMode.loop);
@@ -22,6 +25,15 @@ class Sfx {
 
   static Future<void> playRingback() async {
     try {
+      // outgoing ring is heard in the ear speaker, like a normal phone call
+      await _r.setAudioContext(AudioContext(
+        android: const AudioContextAndroid(
+          isSpeakerphoneOn: false,
+          audioMode: AndroidAudioMode.inCommunication,
+          usageType: AndroidUsageType.voiceCommunication,
+          contentType: AndroidContentType.speech,
+        ),
+      ));
       await _r.stop();
       await _r.setReleaseMode(ReleaseMode.loop);
       await _r.play(AssetSource('sounds/ringback.wav'), volume: .8);
