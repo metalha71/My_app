@@ -53,7 +53,7 @@ class _SplashPageState extends State<SplashPage> with SingleTickerProviderStateM
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Opacity(
                   opacity: logoT.clamp(0.0, 1.0),
-                  child: Transform.scale(scale: .6 + .4 * logoT, child: const AppMark(size: 104)),
+                  child: Transform.scale(scale: .6 + .4 * logoT, child: const AppMark(size: 104, crop: true)),
                 ),
                 const SizedBox(height: 22),
                 Opacity(

@@ -378,7 +378,8 @@ class Avatar extends StatelessWidget {
 
 class AppMark extends StatelessWidget {
   final double size;
-  const AppMark({super.key, required this.size});
+  final bool crop;
+  const AppMark({super.key, required this.size, this.crop = false});
 
   @override
   Widget build(BuildContext context) {
@@ -391,7 +392,10 @@ class AppMark extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(size * .24),
-        child: Image.asset('assets/app_icon.png', fit: BoxFit.cover, errorBuilder: (_, __, ___) => Container(color: Pal.of(context).accent)),
+        child: Transform.scale(
+          scale: crop ? 1.12 : 1.0,
+          child: Image.asset('assets/app_icon.png', fit: BoxFit.cover, errorBuilder: (_, __, ___) => Container(color: Pal.of(context).accent)),
+        ),
       ),
     );
   }

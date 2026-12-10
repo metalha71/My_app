@@ -34,7 +34,7 @@ if "supportsPictureInPicture" not in m:
 
 # foreground service that keeps the microphone alive when the app is minimised
 if ".CallService" not in m:
-    svc = '        <service android:name=".CallService" android:exported="false" android:foregroundServiceType="microphone" />\n    '
+    svc = '        <service android:name=".CallService" android:exported="false" android:foregroundServiceType="microphone|mediaProjection" />\n    '
     m = m.replace("</application>", svc + "</application>", 1)
 
 open(MANIFEST, "w", encoding="utf-8").write(m)
@@ -133,6 +133,7 @@ class MainActivity : FlutterActivity() {
                 }
                 "setCallActive" -> {
                     callActive = call.argument<Boolean>("active") ?: false
+                    updatePipParams()
                     result.success(true)
                 }
                 "ringerMode" -> {
@@ -153,11 +154,20 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun updatePipParams() {
+        if (Build.VERSION.SDK_INT < 26) return
+        try {
+            val builder = PictureInPictureParams.Builder().setAspectRatio(Rational(9, 16))
+            if (Build.VERSION.SDK_INT >= 31) builder.setAutoEnterEnabled(callActive).setSeamlessResizeEnabled(true)
+            setPictureInPictureParams(builder.build())
+        } catch (e: Exception) {}
+    }
+
     private fun enterPip(): Boolean {
         if (Build.VERSION.SDK_INT < 26) return false
         return try {
-            val params = PictureInPictureParams.Builder().setAspectRatio(Rational(9, 16)).build()
-            enterPictureInPictureMode(params)
+            updatePipParams()
+            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(9, 16)).build())
         } catch (e: Exception) {
             false
         }
@@ -199,6 +209,7 @@ class CallService : Service() {
         val title = intent?.getStringExtra("title") ?: "FAIRY TAIL"
         val text = intent?.getStringExtra("text") ?: ""
         val whenMs = intent?.getLongExtra("when", 0L) ?: 0L
+        val screenProjection = intent?.getBooleanExtra("screenProjection", false) == true
         val channelId = "ft_active_call"
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) {
@@ -213,6 +224,8 @@ class CallService : Service() {
             .setContentText(text)
             .setSmallIcon(applicationInfo.icon)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_CALL)
             .setContentIntent(pi)
         if (whenMs > 0) {
@@ -220,7 +233,9 @@ class CallService : Service() {
         }
         val notification = builder.build()
         if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(4107, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            val serviceType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                (if (screenProjection) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0)
+            startForeground(4107, notification, serviceType)
         } else {
             startForeground(4107, notification)
         }

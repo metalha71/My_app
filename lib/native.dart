@@ -23,7 +23,7 @@ class Native {
   }
 
   /// Keeps the microphone alive while the app is minimised.
-  static Future<void> startCallService(String title, String text, [int whenMs = 0]) => _call('startCallService', {'title': title, 'text': text, 'when': whenMs});
+  static Future<void> startCallService(String title, String text, [int whenMs = 0, bool screenProjection = false]) => _call('startCallService', {'title': title, 'text': text, 'when': whenMs, 'screenProjection': screenProjection});
 
   /// Phone ringer switch: 0 silent, 1 vibrate only, 2 normal.
   static Future<int> ringerMode() async {

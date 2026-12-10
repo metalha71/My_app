@@ -86,7 +86,7 @@ class CallSession extends ChangeNotifier {
 
   void _updateNotification() {
     final text = reconnecting ? 'রিকানেক্টিং...' : (connected ? (kind == 'video' ? 'ভিডিও কল চলছে' : 'ভয়েস কল চলছে') : status);
-    Native.startCallService(peerName, text, connected ? _connectedAtMs : 0);
+    Native.startCallService(peerName, text, connected ? _connectedAtMs : 0, screenOn);
   }
 
   Future<void> begin({required int peerId, required String name, String avatar = '', required String kind, bool incoming = false, String? callId}) async {
@@ -120,6 +120,7 @@ class CallSession extends ChangeNotifier {
     _ringing = false;
     _pendingIce.clear();
     notifyListeners();
+    Native.setCallActive(true);
     unawaited(_start());
   }
 
@@ -425,9 +426,14 @@ class CallSession extends ChangeNotifier {
 
   Future<void> openScreen() async {
     try {
-      final s = await navigator.mediaDevices.getDisplayMedia({'video': {'frameRate': {'ideal': 15}}, 'audio': false});
-      await _attachVideo(s, screen: true);
+      // Ask for screen-capture consent first, then activate Android's mediaProjection FGS type.
+      final granted = await Helper.requestCapturePermission();
+      if (granted != true) return;
+      await Native.startCallService(peerName, connected ? 'স্ক্রিন শেয়ার চলছে' : status, connected ? _connectedAtMs : 0, true);
+      final stream = await navigator.mediaDevices.getDisplayMedia({'video': {'frameRate': {'ideal': 15}}, 'audio': false});
+      await _attachVideo(stream, screen: true);
     } catch (_) {
+      await Native.startCallService(peerName, connected ? (kind == 'video' ? 'ভিডিও কল চলছে' : 'ভয়েস কল চলছে') : status, connected ? _connectedAtMs : 0, false);
       lastError = 'স্ক্রিন শেয়ার শুরু করা যায়নি।';
       notifyListeners();
     }
@@ -456,6 +462,7 @@ class CallSession extends ChangeNotifier {
   }
 
   Future<void> stopVideo({bool negotiate = true, bool notify = true}) async {
+    final wasScreen = screenOn;
     final sender = vSender;
     vSender = null;
     if (sender != null) {
@@ -471,6 +478,9 @@ class CallSession extends ChangeNotifier {
     localR.srcObject = null;
     camOn = false;
     screenOn = false;
+    if (wasScreen && active && !ending) {
+      await Native.startCallService(peerName, connected ? (kind == 'video' ? 'ভিডিও কল চলছে' : 'ভয়েস কল চলছে') : status, connected ? _connectedAtMs : 0, false);
+    }
     notifyListeners();
     if (negotiate && sender != null) await _renegotiate();
     if (notify) _sendState();
@@ -549,7 +559,8 @@ class CallSession extends ChangeNotifier {
 
   void setFullscreen(bool open) {
     fullscreenOpen = open;
-    Native.setCallActive(open && active);
+    // Keep Android PiP eligible when the in-app call page is minimized.
+    Native.setCallActive(active);
     notifyListeners();
   }
 }
