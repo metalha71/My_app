@@ -25,7 +25,7 @@ class LocalStore {
   }
 
   /// "public" or "dm_<peerId>"
-  static String roomKey({required bool group, int? peerId}) => group ? 'public' : 'dm_$peerId';
+  static String roomKey({required bool group, int? peerId, int? groupId}) => groupId != null ? 'group_$groupId' : (group ? 'public' : 'dm_$peerId');
 
   static Future<_Room> _room(String key) async {
     final existing = _rooms[key];
