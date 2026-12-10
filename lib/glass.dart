@@ -344,10 +344,7 @@ class Avatar extends StatelessWidget {
       width: radius * 2,
       height: radius * 2,
       child: Stack(clipBehavior: Clip.none, children: [
-        Container(
-          decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: alpha(Colors.white, p.dark ? .30 : .9), width: 1.2)),
-          child: inner,
-        ),
+        inner,
         if (online)
           Positioned(
             right: -1,
