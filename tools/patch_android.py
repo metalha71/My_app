@@ -121,6 +121,10 @@ class MainActivity : FlutterActivity() {
                         i.putExtra("title", call.argument<String>("title") ?: "FAIRY TAIL")
                         i.putExtra("text", call.argument<String>("text") ?: "")
                         i.putExtra("when", (call.argument<Number>("when") ?: 0).toLong())
+                        // Forward the MediaProjection foreground-service request from Flutter.
+                        // Without this extra, CallService starts as microphone-only and screen
+                        // capture can fail when getDisplayMedia() begins.
+                        i.putExtra("screenProjection", call.argument<Boolean>("screenProjection") ?: false)
                         if (Build.VERSION.SDK_INT >= 26) startForegroundService(i) else startService(i)
                         result.success(true)
                     } catch (e: Exception) {
