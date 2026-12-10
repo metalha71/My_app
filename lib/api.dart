@@ -10,7 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 const String apiBaseUrl = 'https://fairytail.apps.bot-hosting.cloud';
 
 /// এই বিল্ডের ভার্সন। অ্যাডমিন প্যানেলে APK আপলোডের সময় ঠিক এই ভার্সনটাই লিখতে হবে (pubspec.yaml-এর version-এর সাথেও মেলাতে হবে)।
-const String appVersion = '3.2.0';
+const String appVersion = '3.2.1';
 
 /// Set when the server says this app version is too old.
 class UpdateState {
