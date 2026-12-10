@@ -79,6 +79,16 @@ def init_db():
             media_url TEXT NOT NULL DEFAULT '', media_type TEXT NOT NULL DEFAULT 'text',
             created_at INTEGER NOT NULL
         )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS chat_groups(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+            owner_id INTEGER NOT NULL, created_at INTEGER NOT NULL
+        )""")
+        con.execute("""CREATE TABLE IF NOT EXISTS chat_group_members(
+            group_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+            role TEXT NOT NULL DEFAULT 'member', joined_at INTEGER NOT NULL,
+            PRIMARY KEY(group_id,user_id)
+        )""")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_group_members_user ON chat_group_members(user_id)")
         con.execute("""CREATE TABLE IF NOT EXISTS posts(
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
             body TEXT NOT NULL, media_url TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
@@ -448,6 +458,104 @@ def cleanup_expired_content():
         con.execute("DELETE FROM messages WHERE (room='public' AND created_at<?) OR (room='dm' AND created_at<?)",
                     (now - 86400, now - 30 * 86400))
         con.execute("DELETE FROM stories WHERE created_at<?", (now - 86400,))
+
+
+class CreateGroupBody(BaseModel):
+    name: str
+    member_ids: list[int] = []
+
+@app.get("/api/users/search")
+def search_users(q: str = "", authorization: Optional[str]=Header(default=None)):
+    uid = current_user_id(authorization)
+    term = q.strip()[:80]
+    if len(term) < 1:
+        return {"users": []}
+    like = "%" + term.replace("%", "\\%").replace("_", "\\_") + "%"
+    with db() as con:
+        rows = con.execute("""SELECT u.id,u.identifier,
+            COALESCE(p.display_name,'') display_name, COALESCE(p.avatar_url,'') avatar_url
+            FROM users u LEFT JOIN profiles p ON p.user_id=u.id
+            WHERE u.id!=? AND u.banned=0 AND
+            (u.identifier LIKE ? ESCAPE '\\' COLLATE NOCASE OR p.display_name LIKE ? ESCAPE '\\' COLLATE NOCASE)
+            ORDER BY u.identifier COLLATE NOCASE LIMIT 50""", (uid,like,like)).fetchall()
+    return {"users":[dict(x) for x in rows]}
+
+@app.get("/api/groups")
+def list_chat_groups(authorization: Optional[str]=Header(default=None)):
+    uid = current_user_id(authorization)
+    with db() as con:
+        rows = con.execute("""SELECT g.id,g.name,g.owner_id,g.created_at,gm.role,
+            (SELECT COUNT(*) FROM chat_group_members m WHERE m.group_id=g.id) member_count,
+            (SELECT m.body FROM messages m WHERE m.room='group:'||g.id ORDER BY m.id DESC LIMIT 1) last_body,
+            (SELECT m.media_type FROM messages m WHERE m.room='group:'||g.id ORDER BY m.id DESC LIMIT 1) last_media_type,
+            (SELECT m.created_at FROM messages m WHERE m.room='group:'||g.id ORDER BY m.id DESC LIMIT 1) last_created_at,
+            (SELECT m.sender_id FROM messages m WHERE m.room='group:'||g.id ORDER BY m.id DESC LIMIT 1) last_sender_id
+            FROM chat_groups g JOIN chat_group_members gm ON gm.group_id=g.id
+            WHERE gm.user_id=? ORDER BY COALESCE(last_created_at,g.created_at) DESC""", (uid,)).fetchall()
+    return {"groups":[dict(x) for x in rows]}
+
+@app.post("/api/groups")
+def create_chat_group(body: CreateGroupBody, authorization: Optional[str]=Header(default=None)):
+    uid = current_user_id(authorization)
+    name = body.name.strip()
+    if len(name) < 2 or len(name) > 60:
+        raise HTTPException(400, "গ্রুপের নাম ২ থেকে ৬০ অক্ষরের মধ্যে দাও।")
+    members = sorted({int(x) for x in body.member_ids if int(x) > 0 and int(x) != uid})
+    if len(members) > 49:
+        raise HTTPException(400, "একটি গ্রুপে সর্বোচ্চ ৫০ জন রাখা যাবে।")
+    with db() as con:
+        if members:
+            marks = ",".join("?" for _ in members)
+            valid = {int(x["id"]) for x in con.execute(
+                f"SELECT id FROM users WHERE banned=0 AND id IN ({marks})", members).fetchall()}
+            if valid != set(members):
+                raise HTTPException(400, "নির্বাচিত কোনো মেম্বার পাওয়া যায়নি।")
+        cur = con.execute("INSERT INTO chat_groups(name,owner_id,created_at) VALUES(?,?,?)",
+                          (name,uid,int(time.time())))
+        gid = int(cur.lastrowid)
+        now = int(time.time())
+        con.execute("INSERT INTO chat_group_members(group_id,user_id,role,joined_at) VALUES(?,?,?,?)",
+                    (gid,uid,"admin",now))
+        con.executemany("INSERT INTO chat_group_members(group_id,user_id,role,joined_at) VALUES(?,?,?,?)",
+                        [(gid,mid,"member",now) for mid in members])
+    return {"status":"ok","group":{"id":gid,"name":name,"owner_id":uid,"member_count":len(members)+1}}
+
+def require_group_member(con, group_id, uid):
+    row = con.execute("""SELECT g.id,g.name,g.owner_id,gm.role FROM chat_groups g
+        JOIN chat_group_members gm ON gm.group_id=g.id
+        WHERE g.id=? AND gm.user_id=?""", (group_id,uid)).fetchone()
+    if not row:
+        raise HTTPException(404, "গ্রুপ পাওয়া যায়নি অথবা তুমি এই গ্রুপের মেম্বার নও।")
+    return row
+
+@app.get("/api/groups/{group_id}/messages")
+def get_group_messages(group_id: int, authorization: Optional[str]=Header(default=None)):
+    uid = current_user_id(authorization)
+    with db() as con:
+        group = require_group_member(con,group_id,uid)
+        rows = con.execute("""SELECT m.id,m.sender_id,m.body,m.media_url,m.media_type,m.created_at,
+            u.identifier,COALESCE(p.display_name,'') display_name
+            FROM messages m JOIN users u ON u.id=m.sender_id
+            LEFT JOIN profiles p ON p.user_id=m.sender_id
+            WHERE m.room=? ORDER BY m.id DESC LIMIT 100""", (f"group:{group_id}",)).fetchall()
+    return {"group":dict(group),"messages":[dict(x) for x in reversed(rows)]}
+
+@app.post("/api/groups/{group_id}/messages")
+def send_group_message(group_id: int, body: ChatMessage, authorization: Optional[str]=Header(default=None)):
+    uid = current_user_id(authorization)
+    text = body.body.strip()
+    if not text and not body.media_url:
+        raise HTTPException(400,"খালি মেসেজ পাঠানো যাবে না।")
+    if len(text)>5000:
+        raise HTTPException(400,"মেসেজ ৫০০০ অক্ষরের মধ্যে রাখো।")
+    with db() as con:
+        require_group_member(con,group_id,uid)
+        cur=con.execute("""INSERT INTO messages(sender_id,room,body,media_url,media_type,created_at)
+            VALUES(?,?,?,?,?,?)""",(uid,f"group:{group_id}",text,body.media_url[:2000],body.media_type[:20],int(time.time())))
+        member_rows=con.execute("SELECT user_id FROM chat_group_members WHERE group_id=? AND user_id!=?",(group_id,uid)).fetchall()
+        group_name=con.execute("SELECT name FROM chat_groups WHERE id=?",(group_id,)).fetchone()["name"]
+    send_push_to_users([x["user_id"] for x in member_rows],group_name,text or "নতুন মিডিয়া মেসেজ",{"type":"group","group_id":group_id})
+    return {"status":"ok","message_id":cur.lastrowid}
 
 @app.get("/api/users")
 def list_users(authorization: Optional[str]=Header(default=None)):
