@@ -11,8 +11,12 @@ class UpdateChecker {
       final info = await Api.get('/api/app-info');
       final latest = (info['version'] ?? '').toString();
       final available = info['download_available'] == true;
+      // Always reconcile the overlay with the server response. This clears stale
+      // update walls after the installed build reaches the published version.
       if (available && latest.isNotEmpty && compareVersions(appVersion, latest) < 0) {
         UpdateState.required.value = latest;
+      } else {
+        UpdateState.required.value = null;
       }
     } catch (_) {}
   }
