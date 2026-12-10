@@ -37,7 +37,6 @@ jobs:
             KEY_PASS="$(openssl rand -hex 24)"
             ALIAS="fairy-tail-upload"
             keytool -genkeypair -v -keystore android/app/upload-keystore.jks -storetype JKS -storepass "$STORE_PASS" -keypass "$KEY_PASS" -alias "$ALIAS" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=FAIRY TAIL, OU=Mobile, O=FAIRY TAIL, L=Dhaka, ST=Dhaka, C=BD"
-            base64 -w0 android/app/upload-keystore.jks > signing-key/keystore.base64
             mkdir -p signing-key
             base64 -w0 android/app/upload-keystore.jks > signing-key/keystore.base64
             {
@@ -50,7 +49,6 @@ jobs:
             echo "ERROR: Android signing secrets are incomplete. Set all four repository secrets." >&2
             exit 1
           fi
-          if [[ "${{ steps.signing.outputs.first_run }}" == "true" ]]; then :; fi
           echo "ANDROID_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/app/upload-keystore.jks" >> "$GITHUB_ENV"
           if [[ -n "$ANDROID_KEYSTORE_BASE64" ]]; then
             echo "ANDROID_KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
